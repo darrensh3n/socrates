@@ -1,3 +1,5 @@
+"""FastAPI — voice agent + deepfake API gateway (expand here)."""
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 

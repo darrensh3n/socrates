@@ -1,0 +1,28 @@
+services:
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "${NGINX_PORT:-80}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend
+      - backend
+      - ml
+
+  frontend:
+    build: ./frontend
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+
+  backend:
+    build: ./backend
+    expose:
+      - "8000"
+
+  ml:
+    build: ./ml
+    expose:
+      - "8001"
