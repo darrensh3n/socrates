@@ -244,7 +244,11 @@ def main():
         es.indices.delete(index=INDEX)
     if not es.indices.exists(index=INDEX):
         print(f"Creating index '{INDEX}' ...")
-        es.indices.create(index=INDEX)
+        es.indices.create(index=INDEX, mappings={
+            "properties": {
+                "source": {"properties": {"ip": {"type": "ip"}}},
+            },
+        })
 
     profiles = build_profiles()
     end = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
