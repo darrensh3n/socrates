@@ -1,0 +1,2 @@
+elasticsearch>=9.0.0,<10.0.0
+faker>=24.0.0
