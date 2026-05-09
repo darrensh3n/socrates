@@ -1,0 +1,239 @@
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+import { alerts, type Alert, type Severity } from "../data/mock";
+
+const SEVERITY_STYLES: Record<
+  Severity,
+  { border: string; badge: string; label: string }
+> = {
+  critical: {
+    border: "border-l-[var(--color-accent)]",
+    badge: "border-[var(--color-accent)] bg-[var(--color-accent)] text-black",
+    label: "CRITICAL",
+  },
+  high: {
+    border: "border-l-[var(--color-accent-dim)]",
+    badge:
+      "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]",
+    label: "HIGH",
+  },
+  medium: {
+    border: "border-l-[var(--color-accent-edge)]",
+    badge:
+      "border-[var(--color-accent-edge)] bg-transparent text-[var(--color-accent)]",
+    label: "MEDIUM",
+  },
+  low: {
+    border: "border-l-[rgba(137,207,240,0.15)]",
+    badge:
+      "border-[rgba(137,207,240,0.2)] bg-transparent text-[var(--color-text-secondary)]",
+    label: "LOW",
+  },
+};
+
+export function AlertsPanel() {
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return alerts;
+    return alerts.filter((a) =>
+      [a.username, a.eventType, a.sourceIp, a.country]
+        .some((field) => field.toLowerCase().includes(q)),
+    );
+  }, [query]);
+
+  return (
+    <section className="flex h-full min-h-0 flex-1 min-w-0 flex-col bg-[var(--color-panel)]">
+      <header className="flex items-center justify-between px-8 pb-5 pt-7">
+        <div className="flex items-center gap-3">
+          <span className="h-2 w-2 rounded-full bg-[var(--color-accent)] shadow-[0_0_8px_var(--color-accent)]" />
+          <h2 className="text-sm font-semibold uppercase tracking-[0.22em] text-[var(--color-accent)]">
+            Live Alerts
+          </h2>
+        </div>
+        <span className="mono text-[11px] text-[var(--color-text-secondary)]">
+          {query
+            ? `${filtered.length} of ${alerts.length} match`
+            : "Last 5 minutes · auto-refresh"}
+        </span>
+      </header>
+
+      <div className="px-8 pb-4">
+        <FilterInput value={query} onChange={setQuery} />
+      </div>
+
+      <div className="scrollbox flex-1 space-y-3 overflow-y-auto px-8 pb-8">
+        {filtered.length === 0 ? (
+          <p className="px-2 py-6 text-center text-[12px] text-[var(--color-text-secondary)]">
+            No alerts match{" "}
+            <span className="mono text-white">&ldquo;{query}&rdquo;</span>
+          </p>
+        ) : (
+          filtered.map((a) => <AlertCard key={a.id} alert={a} />)
+        )}
+      </div>
+    </section>
+  );
+}
+
+function FilterInput({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const hasValue = value.length > 0;
+
+  return (
+    <div className="group flex items-center gap-2 rounded-md border border-[rgba(137,207,240,0.15)] bg-[rgba(255,255,255,0.015)] px-3 py-2 transition-colors focus-within:border-[var(--color-accent)] focus-within:shadow-[0_0_0_3px_rgba(137,207,240,0.18)] hover:border-[var(--color-accent-edge)]">
+      <SearchIcon />
+      <input
+        ref={inputRef}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Filter alerts…"
+        aria-label="Filter alerts"
+        spellCheck={false}
+        className="flex-1 bg-transparent text-sm text-white placeholder:text-[var(--color-text-secondary)] focus:outline-none"
+      />
+      {hasValue && (
+        <button
+          type="button"
+          onClick={() => {
+            onChange("");
+            inputRef.current?.focus();
+          }}
+          aria-label="Clear filter"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-panel-hover)] hover:text-[var(--color-accent)]"
+        >
+          <ClearIcon />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className="shrink-0 text-[var(--color-text-secondary)] transition-colors group-focus-within:text-[var(--color-accent)]"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+    </svg>
+  );
+}
+
+function ClearIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <line x1="6" y1="6" x2="18" y2="18" />
+      <line x1="18" y1="6" x2="6" y2="18" />
+    </svg>
+  );
+}
+
+function AlertCard({ alert }: { alert: Alert }) {
+  const [open, setOpen] = useState(false);
+  const styles = SEVERITY_STYLES[alert.severity];
+  return (
+    <article
+      className={`group rounded-md border border-[rgba(137,207,240,0.1)] border-l-4 ${styles.border} bg-[rgba(255,255,255,0.01)] transition-colors hover:border-[var(--color-accent-edge)] hover:bg-[var(--color-panel-hover)]`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-4 px-5 py-4 text-left"
+      >
+        <span
+          className={`inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold tracking-[0.16em] ${styles.badge}`}
+        >
+          {styles.label}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-white">
+          {alert.username}
+        </span>
+        <span className="hidden min-w-0 flex-[2] truncate text-sm text-white/85 md:block">
+          {alert.eventType}
+        </span>
+        <span className="mono shrink-0 text-sm font-semibold text-[var(--color-accent)]">
+          {alert.confidence}%
+        </span>
+        <Chevron open={open} />
+      </button>
+
+      {open && (
+        <div className="grid grid-cols-3 gap-4 border-t border-[rgba(137,207,240,0.1)] px-5 py-4">
+          <Detail label="Source IP" value={alert.sourceIp} mono />
+          <Detail label="Country" value={alert.country} />
+          <Detail label="Timestamp" value={alert.timestamp} mono />
+        </div>
+      )}
+    </article>
+  );
+}
+
+function Detail({
+  label,
+  value,
+  mono,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[10px] uppercase tracking-[0.16em] text-[var(--color-text-secondary)]">
+        {label}
+      </span>
+      <span className={`text-sm text-white ${mono ? "mono" : ""}`}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className={`shrink-0 text-[var(--color-accent)] transition-transform ${open ? "rotate-180" : ""}`}
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  );
+}
