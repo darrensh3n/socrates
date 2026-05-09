@@ -5,7 +5,7 @@ import { transcript, type TranscriptMessage } from "../data/mock";
 
 const STATUS_CYCLE = ["Listening", "Thinking", "Speaking"] as const;
 
-export function VoiceSession() {
+export function VoiceSession({ width }: { width: number }) {
   const [statusIdx, setStatusIdx] = useState(0);
   const [active, setActive] = useState(true);
 
@@ -18,7 +18,10 @@ export function VoiceSession() {
   }, [active]);
 
   return (
-    <section className="flex h-full min-h-0 w-[40%] min-w-[460px] flex-col border-r border-[var(--color-accent-edge)] bg-[var(--color-panel)]">
+    <section
+      style={{ width: `${width}px` }}
+      className="flex h-full min-h-0 shrink-0 flex-col bg-[var(--color-panel)]"
+    >
       <header className="flex items-center justify-between px-8 pb-5 pt-7">
         <div className="flex items-center gap-3">
           <span className="h-2 w-2 rounded-full bg-[var(--color-accent)] shadow-[0_0_8px_var(--color-accent)]" />
