@@ -1,13 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { transcript, type TranscriptMessage } from "../data/mock";
 
 const STATUS_CYCLE = ["Listening", "Thinking", "Speaking"] as const;
+const TARGET_SAMPLE_RATE = 24000;
+const WS_URL =
+  process.env.NEXT_PUBLIC_VOICE_WS_URL ?? "ws://localhost:8000/ws/voice";
+
+function floatToPCM16(input: Float32Array): ArrayBuffer {
+  const out = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out.buffer;
+}
 
 export function VoiceSession({ width }: { width: number }) {
   const [statusIdx, setStatusIdx] = useState(0);
-  const [active, setActive] = useState(true);
+  const [active, setActive] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const ctxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const workletRef = useRef<AudioWorkletNode | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -16,6 +34,95 @@ export function VoiceSession({ width }: { width: number }) {
     }, 1800);
     return () => clearInterval(id);
   }, [active]);
+
+  const stopCapture = useCallback(() => {
+    workletRef.current?.port.close();
+    workletRef.current?.disconnect();
+    workletRef.current = null;
+
+    sourceRef.current?.disconnect();
+    sourceRef.current = null;
+
+    if (ctxRef.current && ctxRef.current.state !== "closed") {
+      ctxRef.current.close().catch(() => {});
+    }
+    ctxRef.current = null;
+
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+
+    const ws = wsRef.current;
+    if (
+      ws &&
+      (ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING)
+    ) {
+      ws.close();
+    }
+    wsRef.current = null;
+  }, []);
+
+  const startCapture = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      streamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      ctxRef.current = ctx;
+
+      await ctx.audioWorklet.addModule("/pcm-worklet.js");
+
+      const source = ctx.createMediaStreamSource(stream);
+      sourceRef.current = source;
+
+      const worklet = new AudioWorkletNode(ctx, "pcm-worklet");
+      workletRef.current = worklet;
+
+      const ws = new WebSocket(WS_URL);
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+
+      worklet.port.onmessage = (e: MessageEvent<Float32Array>) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(floatToPCM16(e.data));
+      };
+
+      source.connect(worklet);
+
+      ws.onclose = () => {
+        stopCapture();
+        setActive(false);
+      };
+      ws.onerror = () => {
+        stopCapture();
+        setActive(false);
+      };
+    } catch (err) {
+      console.error("voice capture failed", err);
+      stopCapture();
+      setActive(false);
+    }
+  }, [stopCapture]);
+
+  useEffect(() => {
+    if (active) {
+      startCapture();
+    } else {
+      stopCapture();
+    }
+    return () => stopCapture();
+  }, [active, startCapture, stopCapture]);
 
   return (
     <section
