@@ -21,6 +21,8 @@ services:
     build: ./backend
     expose:
       - "8000"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
 
   ml:
     build: ./ml
