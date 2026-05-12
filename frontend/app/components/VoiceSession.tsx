@@ -1,21 +1,202 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { transcript, type TranscriptMessage } from "../data/mock";
 
-const STATUS_CYCLE = ["Listening", "Thinking", "Speaking"] as const;
+const TARGET_SAMPLE_RATE = 24000;
+const WS_URL =
+  process.env.NEXT_PUBLIC_VOICE_WS_URL ?? "ws://localhost:8000/ws/voice";
+
+type Status = "muted" | "listening" | "speaking" | "idle";
+
+const STATUS_LABEL: Record<Status, string> = {
+  muted: "Muted",
+  listening: "Listening",
+  speaking: "Speaking",
+  idle: "Idle",
+};
+
+function floatToPCM16(input: Float32Array): ArrayBuffer {
+  const out = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out.buffer;
+}
+
+function pcm16ToFloat32(buf: ArrayBuffer): Float32Array {
+  const i16 = new Int16Array(buf);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 0x8000;
+  return f32;
+}
+
+function nowStamp(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
 
 export function VoiceSession({ width }: { width: number }) {
-  const [statusIdx, setStatusIdx] = useState(0);
-  const [active, setActive] = useState(true);
+  const [status, setStatus] = useState<Status>("muted");
+  const [active, setActive] = useState(false);
+  const [liveMessages, setLiveMessages] = useState<TranscriptMessage[]>([]);
+  const [currentText, setCurrentText] = useState("");
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const ctxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const workletRef = useRef<AudioWorkletNode | null>(null);
+  const playerRef = useRef<AudioWorkletNode | null>(null);
+  const currentTextRef = useRef("");
+
+  const stopCapture = useCallback(() => {
+    workletRef.current?.port.close();
+    workletRef.current?.disconnect();
+    workletRef.current = null;
+
+    playerRef.current?.disconnect();
+    playerRef.current = null;
+
+    sourceRef.current?.disconnect();
+    sourceRef.current = null;
+
+    if (ctxRef.current && ctxRef.current.state !== "closed") {
+      ctxRef.current.close().catch(() => {});
+    }
+    ctxRef.current = null;
+
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+
+    const ws = wsRef.current;
+    if (
+      ws &&
+      (ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING)
+    ) {
+      ws.close();
+    }
+    wsRef.current = null;
+
+    setStatus("muted");
+  }, []);
+
+  const finalizeCurrent = useCallback(() => {
+    const text = currentTextRef.current.trim();
+    if (!text) return;
+    setLiveMessages((prev) => [
+      ...prev,
+      {
+        id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        speaker: "socrates",
+        text,
+        timestamp: nowStamp(),
+      },
+    ]);
+    currentTextRef.current = "";
+    setCurrentText("");
+  }, []);
+
+  const startCapture = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      streamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      ctxRef.current = ctx;
+
+      await ctx.audioWorklet.addModule("/pcm-worklet.js");
+      await ctx.audioWorklet.addModule("/pcm-player-worklet.js");
+
+      const source = ctx.createMediaStreamSource(stream);
+      sourceRef.current = source;
+
+      const worklet = new AudioWorkletNode(ctx, "pcm-worklet");
+      workletRef.current = worklet;
+
+      const player = new AudioWorkletNode(ctx, "pcm-player");
+      player.connect(ctx.destination);
+      playerRef.current = player;
+
+      const ws = new WebSocket(WS_URL);
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+
+      worklet.port.onmessage = (e: MessageEvent<Float32Array>) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(floatToPCM16(e.data));
+      };
+
+      source.connect(worklet);
+
+      ws.onmessage = (e: MessageEvent) => {
+        if (e.data instanceof ArrayBuffer) {
+          const f32 = pcm16ToFloat32(e.data);
+          playerRef.current?.port.postMessage(f32, [f32.buffer]);
+          setStatus("speaking");
+          return;
+        }
+        if (typeof e.data !== "string") return;
+        try {
+          const msg = JSON.parse(e.data) as
+            | { type: "transcript"; text: string }
+            | { type: "status"; value: Status }
+            | { type: "ready" }
+            | { type: string; [k: string]: unknown };
+          if (msg.type === "transcript" && typeof (msg as { text?: unknown }).text === "string") {
+            const delta = (msg as { text: string }).text;
+            currentTextRef.current += delta;
+            setCurrentText(currentTextRef.current);
+          } else if (msg.type === "status") {
+            const v = (msg as { value: Status }).value;
+            setStatus(v);
+            if (v === "idle") finalizeCurrent();
+          }
+        } catch {
+          // ignore non-JSON text frames
+        }
+      };
+
+      ws.onclose = () => {
+        finalizeCurrent();
+        stopCapture();
+        setActive(false);
+      };
+      ws.onerror = () => {
+        stopCapture();
+        setActive(false);
+      };
+    } catch (err) {
+      console.error("voice capture failed", err);
+      stopCapture();
+      setActive(false);
+    }
+  }, [finalizeCurrent, stopCapture]);
 
   useEffect(() => {
-    if (!active) return;
-    const id = setInterval(() => {
-      setStatusIdx((i) => (i + 1) % STATUS_CYCLE.length);
-    }, 1800);
-    return () => clearInterval(id);
-  }, [active]);
+    if (active) {
+      startCapture();
+    } else {
+      stopCapture();
+    }
+    return () => stopCapture();
+  }, [active, startCapture, stopCapture]);
 
   return (
     <section
@@ -38,10 +219,23 @@ export function VoiceSession({ width }: { width: number }) {
         {transcript.map((m) => (
           <TranscriptBubble key={m.id} message={m} />
         ))}
+        {liveMessages.map((m) => (
+          <TranscriptBubble key={m.id} message={m} />
+        ))}
+        {currentText.trim() !== "" && (
+          <TranscriptBubble
+            message={{
+              id: "live-current",
+              speaker: "socrates",
+              text: currentText,
+              timestamp: nowStamp(),
+            }}
+          />
+        )}
       </div>
 
       <MicDeck
-        status={STATUS_CYCLE[statusIdx]}
+        status={STATUS_LABEL[active ? status : "muted"]}
         active={active}
         onToggle={() => setActive((v) => !v)}
       />
