@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,7 +20,39 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-app = FastAPI(title="Socrates API", version="0.1.0")
+
+ES_URL = os.environ.get("ELASTIC_URL", "http://localhost:9200")
+ES_INDEX = "botsv3"
+
+# Shared AsyncElasticsearch client — built once per process via lifespan.
+# AsyncElasticsearch holds a connection pool; building one per query wastes
+# TCP handshakes and re-auths on every voice turn.
+_es: AsyncElasticsearch | None = None
+
+
+def get_es() -> AsyncElasticsearch:
+    if _es is None:
+        raise RuntimeError("Elasticsearch client not initialized")
+    return _es
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _es
+    user = os.environ.get("ELASTIC_USERNAME", "elastic")
+    pw = os.environ.get("ELASTIC_PASSWORD")
+    if not pw:
+        raise RuntimeError("ELASTIC_PASSWORD not set")
+    _es = AsyncElasticsearch(ES_URL, basic_auth=(user, pw), request_timeout=15)
+    logger.info("elasticsearch client ready at %s", ES_URL)
+    try:
+        yield
+    finally:
+        await _es.close()
+        _es = None
+
+
+app = FastAPI(title="Socrates API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -45,9 +78,6 @@ SYSTEM_PROMPT = (
     "countries. Do not invent data outside the injected block."
 )
 
-ES_URL = os.environ.get("ELASTIC_URL", "http://localhost:9200")
-ES_INDEX = "botsv3"
-
 # Fixed ESQL query — proves the pipe end-to-end. No NL translation yet.
 FIXED_ESQL = """
 FROM botsv3
@@ -58,21 +88,9 @@ FROM botsv3
 """.strip()
 
 
-def _es_client() -> AsyncElasticsearch:
-    user = os.environ.get("ELASTIC_USERNAME", "elastic")
-    pw = os.environ.get("ELASTIC_PASSWORD")
-    if not pw:
-        raise RuntimeError("ELASTIC_PASSWORD not set")
-    return AsyncElasticsearch(ES_URL, basic_auth=(user, pw), request_timeout=15)
-
-
 async def run_fixed_query() -> dict:
     """Execute the fixed ESQL query and return {columns, rows, count}."""
-    es = _es_client()
-    try:
-        resp = await es.esql.query(query=FIXED_ESQL)
-    finally:
-        await es.close()
+    resp = await get_es().esql.query(query=FIXED_ESQL)
     cols = [c["name"] for c in resp.get("columns", [])]
     rows = resp.get("values", [])
     return {"columns": cols, "rows": rows, "count": len(rows)}
@@ -158,11 +176,23 @@ async def voice_ws(browser: WebSocket) -> None:
             )
             await browser.send_json({"type": "ready"})
 
+            # Re-entrancy guard. OpenAI Realtime rejects response.create while
+            # a response is active ("conversation_already_has_active_response").
+            # Flipped True before response.create, back to False on
+            # response.done / error.
+            state = {"response_active": False}
+
             async def inject_and_respond() -> None:
                 """Run fixed ESQL, push result as system msg, ask for reply."""
+                if state["response_active"]:
+                    logger.info("skip inject — response already in flight")
+                    return
                 try:
-                    result = await run_fixed_query()
+                    result = await asyncio.wait_for(run_fixed_query(), timeout=10)
                     text = format_results_for_model(result)
+                except asyncio.TimeoutError:
+                    logger.warning("es query timeout (>10s)")
+                    text = "ELASTIC RESULTS unavailable: query timed out after 10s"
                 except Exception as e:
                     logger.exception("es query failed mid-turn")
                     text = f"ELASTIC RESULTS unavailable: {e}"
@@ -178,6 +208,7 @@ async def voice_ws(browser: WebSocket) -> None:
                         }
                     )
                 )
+                state["response_active"] = True
                 await oai.send(json.dumps({"type": "response.create"}))
 
             async def browser_to_oai() -> None:
@@ -219,12 +250,20 @@ async def voice_ws(browser: WebSocket) -> None:
                             {"type": "status", "value": "thinking"}
                         )
                         asyncio.create_task(inject_and_respond())
-                    elif t == "response.audio.done":
+                    elif t in ("response.audio.done", "response.done"):
+                        # response.done fires for every turn (audio or not),
+                        # so text-only / empty / failed responses also reset.
+                        if t == "response.done":
+                            state["response_active"] = False
                         await browser.send_json(
                             {"type": "status", "value": "idle"}
                         )
                     elif t == "error":
                         logger.error("openai error: %s", evt)
+                        state["response_active"] = False
+                        await browser.send_json(
+                            {"type": "status", "value": "idle"}
+                        )
 
             tasks = [
                 asyncio.create_task(browser_to_oai()),
