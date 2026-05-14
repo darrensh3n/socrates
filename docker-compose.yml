@@ -23,6 +23,12 @@ services:
       - "8000"
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ELASTIC_URL: http://elasticsearch:9200
+      ELASTIC_USERNAME: ${ELASTIC_USERNAME:-elastic}
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
 
   ml:
     build: ./ml
