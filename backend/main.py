@@ -53,6 +53,8 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -60,8 +62,13 @@ app.add_middleware(
 )
 
 
-OPENAI_MODEL = "gpt-realtime"
+OPENAI_MODEL = os.environ.get("OPENAI_REALTIME_MODEL", "gpt-realtime")
 OPENAI_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_MODEL}"
+# Separate ASR for analyst mic → text. whisper-1 often fails with
+# authentication_error on restricted keys; gpt-4o-transcribe usually works.
+OPENAI_TRANSCRIPTION_MODEL = os.environ.get(
+    "OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-transcribe"
+)
 SYSTEM_PROMPT = (
     "You are SOCrates, a voice-first SOC co-pilot for security analysts. "
     "Keep replies under 3 sentences unless asked for detail. Speak plain "
@@ -73,6 +80,37 @@ SYSTEM_PROMPT = (
     "or reports an error, tell the analyst that and ask them to rephrase. "
     "Never invent users, IPs, timestamps, or data not present in the block."
 )
+
+
+def _session_update() -> dict:
+    """GA Realtime session.update (no OpenAI-Beta header)."""
+    return {
+        "type": "session.update",
+        "session": {
+            "type": "realtime",
+            "model": OPENAI_MODEL,
+            "instructions": SYSTEM_PROMPT,
+            "output_modalities": ["audio"],
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    # Analyst speech → text for LangGraph routing.
+                    "transcription": {"model": OPENAI_TRANSCRIPTION_MODEL},
+                    "turn_detection": {
+                        "type": "server_vad",
+                        "threshold": 0.7,
+                        "silence_duration_ms": 500,
+                        "prefix_padding_ms": 300,
+                        "create_response": False,
+                    },
+                },
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": "alloy",
+                },
+            },
+        },
+    }
 
 
 # Fixed ESQL used by /query for sanity checks against the cluster.
@@ -122,10 +160,7 @@ async def voice_ws(browser: WebSocket) -> None:
         await browser.close(code=1011)
         return
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "OpenAI-Beta": "realtime=v1",
-    }
+    headers = {"Authorization": f"Bearer {api_key}"}
 
     try:
         # Legacy websockets.connect() forwards additional_headers to asyncio's
@@ -134,34 +169,7 @@ async def voice_ws(browser: WebSocket) -> None:
         async with ws_connect(
             OPENAI_URL, additional_headers=headers, max_size=None
         ) as oai:
-            await oai.send(
-                json.dumps(
-                    {
-                        "type": "session.update",
-                        "session": {
-                            "modalities": ["audio", "text"],
-                            "instructions": SYSTEM_PROMPT,
-                            "voice": "alloy",
-                            "input_audio_format": "pcm16",
-                            "output_audio_format": "pcm16",
-                            # Transcribe the analyst's mic so the agent has
-                            # text to route on. response.audio_transcript.*
-                            # is SOCrates' output and is NOT used here.
-                            "input_audio_transcription": {"model": "whisper-1"},
-                            "turn_detection": {
-                                "type": "server_vad",
-                                "threshold": 0.7,
-                                "silence_duration_ms": 500,
-                                "prefix_padding_ms": 300,
-                                # Manual response trigger — we run the agent
-                                # and inject SOC DATA between turn-end and
-                                # response.
-                                "create_response": False,
-                            },
-                        },
-                    }
-                )
-            )
+            await oai.send(json.dumps(_session_update()))
             await browser.send_json({"type": "ready"})
 
             # Re-entrancy guard. OpenAI Realtime rejects response.create while
@@ -175,6 +183,7 @@ async def voice_ws(browser: WebSocket) -> None:
             # We key by item_id so concurrent items don't collide.
             transcripts: dict[str, str] = {}
             transcript_ready: dict[str, asyncio.Event] = {}
+            transcription_failed: dict[str, dict] = {}
 
             def _ensure_event(item_id: str) -> asyncio.Event:
                 ev = transcript_ready.get(item_id)
@@ -190,7 +199,7 @@ async def voice_ws(browser: WebSocket) -> None:
                     return
                 ev = _ensure_event(item_id)
                 try:
-                    # Whisper transcription usually lands within ~1s of the
+                    # Input transcription usually lands within ~1s of the
                     # commit; cap so a stuck transcription can't wedge the turn.
                     await asyncio.wait_for(ev.wait(), timeout=8)
                     transcript = transcripts.get(item_id, "").strip()
@@ -199,10 +208,22 @@ async def voice_ws(browser: WebSocket) -> None:
                     transcript = transcripts.get(item_id, "").strip()
 
                 if not transcript:
-                    text = (
-                        "SOC DATA intent=unknown\n"
-                        "No analyst transcript captured. Ask them to repeat."
-                    )
+                    err = transcription_failed.pop(item_id, None)
+                    if err:
+                        text = (
+                            "SOC DATA intent=unknown\n"
+                            "Input transcription failed ("
+                            f"{err.get('type', 'error')}: "
+                            f"{err.get('message', 'unknown')}). "
+                            "Voice routing did not run. Check OPENAI_API_KEY "
+                            "has audio transcription access, or set "
+                            "OPENAI_TRANSCRIPTION_MODEL in .env."
+                        )
+                    else:
+                        text = (
+                            "SOC DATA intent=unknown\n"
+                            "No analyst transcript captured. Ask them to repeat."
+                        )
                 else:
                     try:
                         text = await asyncio.wait_for(
@@ -218,6 +239,7 @@ async def voice_ws(browser: WebSocket) -> None:
                 # Clean up per-turn state so long sessions don't leak.
                 transcripts.pop(item_id, None)
                 transcript_ready.pop(item_id, None)
+                transcription_failed.pop(item_id, None)
 
                 await oai.send(
                     json.dumps(
@@ -255,9 +277,9 @@ async def voice_ws(browser: WebSocket) -> None:
                 async for raw in oai:
                     evt = json.loads(raw)
                     t = evt.get("type")
-                    if t == "response.audio.delta":
+                    if t == "response.output_audio.delta":
                         await browser.send_bytes(base64.b64decode(evt["delta"]))
-                    elif t == "response.audio_transcript.delta":
+                    elif t == "response.output_audio_transcript.delta":
                         await browser.send_text(
                             json.dumps(
                                 {"type": "transcript", "text": evt["delta"]}
@@ -283,8 +305,14 @@ async def voice_ws(browser: WebSocket) -> None:
                             _ensure_event(item_id).set()
                     elif t == "conversation.item.input_audio_transcription.failed":
                         item_id = evt.get("item_id", "")
-                        logger.warning("input transcription failed: %s", evt)
+                        err = evt.get("error") or {}
+                        logger.warning(
+                            "input transcription failed item=%s: %s",
+                            item_id,
+                            err,
+                        )
                         if item_id:
+                            transcription_failed[item_id] = err
                             _ensure_event(item_id).set()
                     elif t == "input_audio_buffer.committed":
                         # User turn ended; agent routes the transcript, then
@@ -296,7 +324,7 @@ async def voice_ws(browser: WebSocket) -> None:
                         if item_id:
                             _ensure_event(item_id)
                             asyncio.create_task(inject_and_respond(item_id))
-                    elif t in ("response.audio.done", "response.done"):
+                    elif t in ("response.output_audio.done", "response.done"):
                         # response.done fires for every turn (audio or not),
                         # so text-only / empty / failed responses also reset.
                         if t == "response.done":
