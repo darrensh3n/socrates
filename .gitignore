@@ -42,8 +42,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# python (FastAPI backend)
-backend/.venv/
+# python (FastAPI backend + scripts share one root venv)
+.venv/
 __pycache__/
 *.py[cod]
 *$py.class
