@@ -11,7 +11,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from websockets.asyncio.client import connect as ws_connect
 from elasticsearch import AsyncElasticsearch
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 # Load .env from repo root regardless of where uvicorn is launched.
@@ -113,23 +113,6 @@ def _session_update() -> dict:
     }
 
 
-# Fixed ESQL used by /query for sanity checks against the cluster.
-FIXED_ESQL = """
-FROM botsv3
-| WHERE `event.action` == "login_failed" AND @timestamp > NOW() - 24 hours
-| KEEP @timestamp, `user.name`, `source.ip`, `source.geo.country_name`, `host.name`
-| SORT @timestamp DESC
-| LIMIT 25
-""".strip()
-
-
-async def run_fixed_query() -> dict:
-    resp = await get_es().esql.query(query=FIXED_ESQL)
-    cols = [c["name"] for c in resp.get("columns", [])]
-    rows = resp.get("values", [])
-    return {"columns": cols, "rows": rows, "count": len(rows)}
-
-
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -138,16 +121,6 @@ def health() -> dict[str, str]:
 @app.get("/")
 def root() -> dict[str, str]:
     return {"message": "Socrates API"}
-
-
-@app.get("/query")
-async def query() -> dict:
-    """Run the fixed ESQL query — for sanity-checking the ES pipe."""
-    try:
-        return await run_fixed_query()
-    except Exception as e:
-        logger.exception("esql query failed")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.websocket("/ws/voice")
