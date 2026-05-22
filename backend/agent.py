@@ -45,6 +45,20 @@ INTENTS: dict[str, tuple[Callable[..., dict], tuple[str, ...]]] = {
     ),
 }
 
+# SOAR action intents. Classification-only for now; execution wired in a
+# later task. Values are the allowed param keys for each action.
+ACTIONS: dict[str, tuple[str, ...]] = {
+    "lock_account": ("user",),
+    "freeze_transaction": ("user", "transaction_amount", "currency"),
+    "revoke_session": ("user",),
+    "block_ip": ("ip", "duration_minutes"),
+    "force_password_reset": ("user",),
+    "open_case": ("user", "severity", "summary"),
+    "disable_service_account": ("account",),
+    "add_watchlist": ("user",),
+    "notify_user": ("user", "channel", "message"),
+}
+
 # Post-processing hints surfaced from queries.py docstrings — passed to
 # the Realtime model so it knows the raw rows still need interpretation.
 INTENT_NOTES: dict[str, str] = {
@@ -59,11 +73,11 @@ INTENT_NOTES: dict[str, str] = {
     ),
 }
 
-CLASSIFIER_SYSTEM = """You map a SOC analyst's spoken request to one ES|QL investigation intent.
+CLASSIFIER_SYSTEM = """You map a SOC analyst's spoken request to one investigation (query) intent or one response (action) intent.
 
 Return JSON only: {"intent": "<name>", "params": { ... }}.
 
-Valid intents and params:
+Valid query intents and params:
 - failed_logins {user?: str, hours?: int=1}
 - new_country_logins {user?: str}
 - user_activity {user: str (required), hours?: int=1}
@@ -77,11 +91,27 @@ Valid intents and params:
 - recent_admin_actions {hours?: int=4}
 - correlated_events {user: str, timestamp: ISO-8601 str, window_seconds?: int=60}
 
+Valid action intents and params:
+- lock_account {user: str (required)}  — disable/lock/suspend a user account
+- freeze_transaction {user?: str, transaction_amount?: number, currency?: str}  — block/freeze/hold a wire or transaction
+- revoke_session {user: str (required)}  — kill/revoke/sign-out active sessions for a user
+- block_ip {ip: str (required), duration_minutes?: int}  — block a source IP at the network edge
+- force_password_reset {user: str (required)}  — force the user to reset their password on next login
+- open_case {user?: str, severity?: "low"|"medium"|"high"|"critical", summary?: str}  — open or escalate an incident case in the ticketing system
+- disable_service_account {account: str (required)}  — disable a non-human service/automation account
+- add_watchlist {user: str (required)}  — add a user to the heightened-monitoring watchlist (no lockout)
+- notify_user {user: str (required), channel?: "sms"|"email"|"phone", message?: str}  — send an out-of-band confirmation to the user
+
 Rules:
 - Omit params the analyst did not specify; the builder applies defaults.
 - "user.name" values look like first.last (e.g. alice.cooper) — convert "Alice Cooper" to "alice.cooper".
+- transaction_amount is a number (e.g. 25000); currency is an ISO-4217 code (e.g. "USD", "EUR").
+- ip is a literal IPv4/IPv6 address; do not invent one if the analyst did not say it.
+- account is a service account identifier (e.g. svc-backup, svc.payments) — keep the exact form the analyst used.
+- severity maps phrases like "p1/critical" -> "critical", "p2/high" -> "high"; otherwise omit.
+- Prefer an action intent when the analyst issues an imperative response ("lock", "freeze", "revoke", "block", "kill", "reset", "open a case", "escalate", "disable", "watch", "notify", "call"); prefer a query intent when they are asking for data ("show", "list", "any", "check").
 - If the request does not match any intent, return {"intent": "unknown", "params": {}}.
-- Do not invent users, timestamps, or thresholds.
+- Do not invent users, timestamps, amounts, IPs, or thresholds.
 """
 
 
@@ -92,8 +122,16 @@ class AgentState(TypedDict, total=False):
     result: str
 
 
+def _allowed_keys(intent: str) -> tuple[str, ...] | None:
+    if intent in INTENTS:
+        return INTENTS[intent][1]
+    if intent in ACTIONS:
+        return ACTIONS[intent]
+    return None
+
+
 def _filter_params(intent: str, raw: dict[str, Any]) -> dict[str, Any]:
-    allowed = INTENTS[intent][1]
+    allowed = _allowed_keys(intent) or ()
     out: dict[str, Any] = {}
     for k in allowed:
         if k in raw and raw[k] not in (None, ""):
@@ -131,7 +169,7 @@ async def classify_node(state: AgentState) -> AgentState:
 
     intent = data.get("intent")
     params = data.get("params") or {}
-    if intent not in INTENTS:
+    if intent not in INTENTS and intent not in ACTIONS:
         return {"intent": "unknown", "params": {}}
     return {"intent": intent, "params": _filter_params(intent, params)}
 
