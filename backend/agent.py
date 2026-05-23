@@ -301,16 +301,6 @@ def parse_yes_no(transcript: str) -> str | None:
     return None
 
 
-def action_execute_stub(intent: str, params: dict[str, Any]) -> str:
-    """Placeholder for actual SOAR dispatch — Task 3 replaces this."""
-    return (
-        f"SOC ACTION intent={intent} state=executed\n"
-        f"params: {json.dumps(params, default=str)}\n"
-        "Stub: backend dispatch not yet wired. Tell the analyst the action "
-        "was acknowledged and would have been dispatched."
-    )
-
-
 def _confirm_block(intent: str, params: dict[str, Any]) -> str:
     return (
         f"SOC ACTION intent={intent} state=confirm\n"

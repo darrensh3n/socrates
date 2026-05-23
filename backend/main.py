@@ -30,11 +30,11 @@ ES_INDEX = "botsv3"
 from es_client import get_es, set_es  # noqa: E402
 from agent import (  # noqa: E402
     aborted_block,
-    action_execute_stub,
     awaiting_block,
     parse_yes_no,
     route_intent,
 )
+from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
 
 
 @asynccontextmanager
@@ -46,6 +46,12 @@ async def lifespan(_app: FastAPI):
     client = AsyncElasticsearch(ES_URL, basic_auth=(user, pw), request_timeout=15)
     set_es(client)
     logger.info("elasticsearch client ready at %s", ES_URL)
+    try:
+        await ensure_soar_index()
+    except Exception:
+        # Non-fatal: voice queries still work, but SOAR writes will fail
+        # until the index can be created. Log and continue.
+        logger.exception("failed to ensure soar_actions index")
     try:
         yield
     finally:
@@ -93,6 +99,8 @@ SYSTEM_PROMPT = (
     "   - state=confirm: speak the 'prompt:' line verbatim, then stop. Wait "
     "for the analyst's explicit yes or no. Nothing has executed yet.\n"
     "   - state=executed: the action was dispatched. Briefly report it.\n"
+    "   - state=failed: the action could not be recorded. Tell the analyst "
+    "the error and suggest they retry.\n"
     "   - state=aborted: the analyst declined. Briefly confirm cancellation.\n"
     "   - state=awaiting: the analyst's reply did not parse as yes or no. "
     "Re-ask the 'prompt:' line.\n"
@@ -231,7 +239,7 @@ async def voice_ws(browser: WebSocket) -> None:
                     decision = parse_yes_no(transcript)
                     if decision == "yes":
                         pending["action"] = None
-                        texts.append(action_execute_stub(pa["intent"], pa["params"]))
+                        texts.append(await execute_action(pa["intent"], pa["params"]))
                     elif decision == "no":
                         pending["action"] = None
                         texts.append(aborted_block(pa["intent"]))
