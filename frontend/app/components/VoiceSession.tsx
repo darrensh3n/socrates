@@ -4,8 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { transcript, type TranscriptMessage } from "../data/mock";
 
 const TARGET_SAMPLE_RATE = 24000;
-const WS_URL =
-  process.env.NEXT_PUBLIC_VOICE_WS_URL ?? "ws://localhost:8000/ws/voice";
+
+/** Same-origin in Docker (nginx :80); override with NEXT_PUBLIC_VOICE_WS_URL for local dev. */
+function voiceWsUrl(): string {
+  if (process.env.NEXT_PUBLIC_VOICE_WS_URL) {
+    return process.env.NEXT_PUBLIC_VOICE_WS_URL;
+  }
+  if (typeof window !== "undefined") {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}/ws/voice`;
+  }
+  return "ws://localhost:8000/ws/voice";
+}
 
 type Status = "muted" | "listening" | "speaking" | "idle";
 
@@ -134,7 +144,7 @@ export function VoiceSession({ width }: { width: number }) {
       player.connect(ctx.destination);
       playerRef.current = player;
 
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(voiceWsUrl());
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
