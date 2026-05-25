@@ -7,6 +7,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from websockets.asyncio.client import connect as ws_connect
@@ -27,7 +28,13 @@ ES_INDEX = "botsv3"
 # Shared AsyncElasticsearch client lives in es_client so agent nodes can
 # reuse the same pool without a circular import on this module.
 from es_client import get_es, set_es  # noqa: E402
-from agent import route_intent  # noqa: E402
+from agent import (  # noqa: E402
+    aborted_block,
+    awaiting_block,
+    parse_yes_no,
+    route_intent,
+)
+from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
 
 
 @asynccontextmanager
@@ -39,6 +46,12 @@ async def lifespan(_app: FastAPI):
     client = AsyncElasticsearch(ES_URL, basic_auth=(user, pw), request_timeout=15)
     set_es(client)
     logger.info("elasticsearch client ready at %s", ES_URL)
+    try:
+        await ensure_soar_index()
+    except Exception:
+        # Non-fatal: voice queries still work, but SOAR writes will fail
+        # until the index can be created. Log and continue.
+        logger.exception("failed to ensure soar_actions index")
     try:
         yield
     finally:
@@ -72,13 +85,27 @@ OPENAI_TRANSCRIPTION_MODEL = os.environ.get(
 SYSTEM_PROMPT = (
     "You are SOCrates, a voice-first SOC co-pilot for security analysts. "
     "Keep replies under 3 sentences unless asked for detail. Speak plain "
-    "English, no jargon. Before each of your responses the system injects "
-    "one block prefixed 'SOC DATA:' containing the result of an ES|QL "
-    "investigation the agent ran on the analyst's request. Speak only "
-    "from that block — surface counts, notable users, source IPs, "
-    "countries, or whatever the rows show. If the block says intent=unknown "
-    "or reports an error, tell the analyst that and ask them to rephrase. "
-    "Never invent users, IPs, timestamps, or data not present in the block."
+    "English, no jargon.\n\n"
+    "Before each of your responses the system injects one or more structured "
+    "blocks. Speak only from those blocks, addressing each in order. Never "
+    "invent users, IPs, timestamps, amounts, or data not present in the "
+    "blocks. There are two kinds of blocks:\n\n"
+    "1. 'SOC DATA' — result of an ES|QL investigation. Surface counts, "
+    "notable users, source IPs, countries, or whatever the rows show. If "
+    "it says intent=unknown or reports an error, tell the analyst that and "
+    "ask them to rephrase.\n\n"
+    "2. 'SOC ACTION' — a response action (lock account, freeze transaction, "
+    "block IP, etc). The block has a 'state=' field:\n"
+    "   - state=confirm: speak the 'prompt:' line verbatim, then stop. Wait "
+    "for the analyst's explicit yes or no. Nothing has executed yet.\n"
+    "   - state=executed: the action was dispatched. Briefly report it.\n"
+    "   - state=failed: the action could not be recorded. Tell the analyst "
+    "the error and suggest they retry.\n"
+    "   - state=aborted: the analyst declined. Briefly confirm cancellation.\n"
+    "   - state=awaiting: the analyst's reply did not parse as yes or no. "
+    "Re-ask the 'prompt:' line.\n"
+    "   - state=missing: a required field is missing. Tell the analyst "
+    "which field to provide."
 )
 
 
@@ -151,6 +178,11 @@ async def voice_ws(browser: WebSocket) -> None:
             # response.done / error.
             state = {"response_active": False}
 
+            # Pending action awaiting analyst yes/no confirmation. Set when
+            # classifier returns kind=action; cleared on yes (after dispatch)
+            # or no (abort). Survives across turns within one WS session.
+            pending: dict[str, Any] = {"action": None}
+
             # Per-input-item transcript accumulation. committed fires when
             # VAD closes the buffer; transcription completes shortly after.
             # We key by item_id so concurrent items don't collide.
@@ -180,10 +212,11 @@ async def voice_ws(browser: WebSocket) -> None:
                     logger.warning("transcript wait timeout for %s", item_id)
                     transcript = transcripts.get(item_id, "").strip()
 
+                texts: list[str] = []
                 if not transcript:
                     err = transcription_failed.pop(item_id, None)
                     if err:
-                        text = (
+                        texts.append(
                             "SOC DATA intent=unknown\n"
                             "Input transcription failed ("
                             f"{err.get('type', 'error')}: "
@@ -193,39 +226,94 @@ async def voice_ws(browser: WebSocket) -> None:
                             "OPENAI_TRANSCRIPTION_MODEL in .env."
                         )
                     else:
-                        text = (
+                        texts.append(
                             "SOC DATA intent=unknown\n"
                             "No analyst transcript captured. Ask them to repeat."
                         )
+                elif pending["action"] is not None:
+                    # An action is awaiting confirmation. Treat this turn's
+                    # transcript as a yes/no decision first; if it's neither,
+                    # try to interpret it as a new request so the analyst can
+                    # bail out by issuing a different command.
+                    pa = pending["action"]
+                    decision = parse_yes_no(transcript)
+                    if decision == "yes":
+                        pending["action"] = None
+                        texts.append(await execute_action(pa["intent"], pa["params"]))
+                    elif decision == "no":
+                        pending["action"] = None
+                        texts.append(aborted_block(pa["intent"]))
+                    else:
+                        # Re-classify as a possible new request (escape hatch).
+                        try:
+                            result = await asyncio.wait_for(
+                                route_intent(transcript), timeout=15
+                            )
+                        except asyncio.TimeoutError:
+                            logger.warning(
+                                "route_intent timeout mid-confirm for %s", item_id
+                            )
+                            result = None
+                        except Exception:
+                            logger.exception("route_intent failed mid-confirm")
+                            result = None
+
+                        if result is None or result["kind"] == "unknown":
+                            # Ambiguous reply; keep pending and re-ask.
+                            texts.append(awaiting_block(pa["intent"], pa["params"]))
+                        else:
+                            # Supersede the pending action with the new request.
+                            prev_intent = pa["intent"]
+                            pending["action"] = None
+                            if result["kind"] == "action":
+                                pending["action"] = {
+                                    "intent": result["intent"],
+                                    "params": result["params"],
+                                }
+                            texts.append(aborted_block(prev_intent))
+                            texts.append(result["text"])
                 else:
                     try:
-                        text = await asyncio.wait_for(
+                        result = await asyncio.wait_for(
                             route_intent(transcript), timeout=15
                         )
                     except asyncio.TimeoutError:
                         logger.warning("route_intent timeout for %s", item_id)
-                        text = "SOC DATA: agent timed out after 15s."
+                        result = None
+                        texts.append("SOC DATA: agent timed out after 15s.")
                     except Exception as e:
                         logger.exception("route_intent failed mid-turn")
-                        text = f"SOC DATA: agent error: {e}"
+                        result = None
+                        texts.append(f"SOC DATA: agent error: {e}")
+
+                    if result is not None:
+                        texts.append(result["text"])
+                        if result["kind"] == "action":
+                            pending["action"] = {
+                                "intent": result["intent"],
+                                "params": result["params"],
+                            }
 
                 # Clean up per-turn state so long sessions don't leak.
                 transcripts.pop(item_id, None)
                 transcript_ready.pop(item_id, None)
                 transcription_failed.pop(item_id, None)
 
-                await oai.send(
-                    json.dumps(
-                        {
-                            "type": "conversation.item.create",
-                            "item": {
-                                "type": "message",
-                                "role": "system",
-                                "content": [{"type": "input_text", "text": text}],
-                            },
-                        }
+                for text in texts:
+                    await oai.send(
+                        json.dumps(
+                            {
+                                "type": "conversation.item.create",
+                                "item": {
+                                    "type": "message",
+                                    "role": "system",
+                                    "content": [
+                                        {"type": "input_text", "text": text}
+                                    ],
+                                },
+                            }
+                        )
                     )
-                )
                 state["response_active"] = True
                 await oai.send(json.dumps({"type": "response.create"}))
 
