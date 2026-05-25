@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from es_client import get_es
+from jira_client import create_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +75,21 @@ async def execute_action(intent: str, params: dict[str, Any]) -> str:
             "Tell the analyst the action could not be recorded."
         )
 
+    ticket = await create_ticket(intent, params, doc_id, doc["executed_by"])
+    ticket_lines = ""
+    if ticket:
+        ticket_lines = (
+            f"jira_key: {ticket['key']}\n"
+            f"jira_url: {ticket['url']}\n"
+            f"jira_summary: {ticket['summary']}\n"
+        )
+
     return (
         f"SOC ACTION intent={intent} state=executed\n"
         f"id: {doc_id}\n"
         f"executed_by: {doc['executed_by']}\n"
         f"timestamp: {doc['@timestamp']}\n"
-        "Action recorded. Tell the analyst the action is done."
+        + ticket_lines
+        + "Action recorded. Tell the analyst the action is done; "
+        + "include the Jira key if present."
     )

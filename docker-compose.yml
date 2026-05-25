@@ -28,6 +28,12 @@ services:
       ELASTIC_URL: http://elasticsearch:9200
       ELASTIC_USERNAME: ${ELASTIC_USERNAME:-elastic}
       ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      JIRA_BASE_URL: ${JIRA_BASE_URL}
+      JIRA_EMAIL: ${JIRA_EMAIL}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN}
+      JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-SOC}
+      JIRA_SUMMARY_MODEL: ${JIRA_SUMMARY_MODEL:-llama-3.3-70b-versatile}
+      SOAR_OPERATOR: ${SOAR_OPERATOR:-voice-analyst}
     depends_on:
       elasticsearch:
         condition: service_healthy
