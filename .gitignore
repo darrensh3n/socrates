@@ -55,3 +55,6 @@ build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# BOTSv3 download / export artifacts (large; never commit)
+data/botsv3/
