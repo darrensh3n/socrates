@@ -6,8 +6,10 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from websockets.asyncio.client import connect as ws_connect
@@ -35,6 +37,12 @@ from agent import (  # noqa: E402
     route_intent,
 )
 from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
+from kafka_client import (  # noqa: E402
+    TOPIC_VOICE_SESSIONS,
+    publish,
+    start_producer,
+    stop_producer,
+)
 
 
 @asynccontextmanager
@@ -53,8 +61,15 @@ async def lifespan(_app: FastAPI):
         # until the index can be created. Log and continue.
         logger.exception("failed to ensure soar_actions index")
     try:
+        await start_producer()
+    except Exception:
+        # Non-fatal: events are best-effort. publish() no-ops until the
+        # producer is up, so voice flow keeps working without Kafka.
+        logger.exception("failed to start kafka producer")
+    try:
         yield
     finally:
+        await stop_producer()
         await client.close()
         set_es(None)
 
@@ -154,14 +169,42 @@ def root() -> dict[str, str]:
 async def voice_ws(browser: WebSocket) -> None:
     await browser.accept()
 
+    session_id = uuid4().hex
+    session_started = datetime.now(timezone.utc)
+    await publish(
+        TOPIC_VOICE_SESSIONS,
+        {
+            "event": "session_started",
+            "session_id": session_id,
+            "@timestamp": session_started.isoformat(),
+        },
+        key=session_id,
+    )
+
+    async def publish_session_ended(reason: str) -> None:
+        ended = datetime.now(timezone.utc)
+        await publish(
+            TOPIC_VOICE_SESSIONS,
+            {
+                "event": "session_ended",
+                "session_id": session_id,
+                "reason": reason,
+                "duration_seconds": (ended - session_started).total_seconds(),
+                "@timestamp": ended.isoformat(),
+            },
+            key=session_id,
+        )
+
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         logger.error("OPENAI_API_KEY not set; closing voice ws")
+        await publish_session_ended("no_api_key")
         await browser.close(code=1011)
         return
 
     headers = {"Authorization": f"Bearer {api_key}"}
 
+    end_reason = "closed"
     try:
         # Legacy websockets.connect() forwards additional_headers to asyncio's
         # create_connection() on Python 3.13+, which rejects it. Use the asyncio
@@ -420,9 +463,13 @@ async def voice_ws(browser: WebSocket) -> None:
                         t.cancel()
     except WebSocketDisconnect:
         logger.info("browser disconnected")
+        end_reason = "disconnect"
     except Exception:
         logger.exception("voice bridge error")
+        end_reason = "error"
         try:
             await browser.close(code=1011)
         except Exception:
             pass
+    finally:
+        await publish_session_ended(end_reason)
