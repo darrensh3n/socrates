@@ -50,9 +50,16 @@ function nowStamp(): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function VoiceSession({ width }: { width: number }) {
+export function VoiceSession({
+  active,
+  onActiveChange,
+  onStatusChange,
+}: {
+  active: boolean;
+  onActiveChange: (active: boolean) => void;
+  onStatusChange?: (label: string) => void;
+}) {
   const [status, setStatus] = useState<Status>("muted");
-  const [active, setActive] = useState(false);
   const [liveMessages, setLiveMessages] = useState<TranscriptMessage[]>([]);
   const [currentText, setCurrentText] = useState("");
 
@@ -186,18 +193,18 @@ export function VoiceSession({ width }: { width: number }) {
       ws.onclose = () => {
         finalizeCurrent();
         stopCapture();
-        setActive(false);
+        onActiveChange(false);
       };
       ws.onerror = () => {
         stopCapture();
-        setActive(false);
+        onActiveChange(false);
       };
     } catch (err) {
       console.error("voice capture failed", err);
       stopCapture();
-      setActive(false);
+      onActiveChange(false);
     }
-  }, [finalizeCurrent, stopCapture]);
+  }, [finalizeCurrent, stopCapture, onActiveChange]);
 
   useEffect(() => {
     if (active) {
@@ -208,11 +215,12 @@ export function VoiceSession({ width }: { width: number }) {
     return () => stopCapture();
   }, [active, startCapture, stopCapture]);
 
+  useEffect(() => {
+    onStatusChange?.(STATUS_LABEL[active ? status : "muted"]);
+  }, [active, status, onStatusChange]);
+
   return (
-    <section
-      style={{ width: `${width}px` }}
-      className="flex h-full min-h-0 shrink-0 flex-col bg-[var(--color-panel)]"
-    >
+    <section className="flex h-full w-full min-h-0 flex-col bg-[var(--color-panel)]">
       <header className="flex items-center justify-between px-8 pb-5 pt-7">
         <div className="flex items-center gap-3">
           <span className="h-2 w-2 rounded-full bg-[var(--color-accent)] shadow-[0_0_8px_var(--color-accent)]" />
@@ -247,7 +255,7 @@ export function VoiceSession({ width }: { width: number }) {
       <MicDeck
         status={STATUS_LABEL[active ? status : "muted"]}
         active={active}
-        onToggle={() => setActive((v) => !v)}
+        onToggle={() => onActiveChange(!active)}
       />
     </section>
   );

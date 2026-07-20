@@ -1,37 +1,43 @@
 "use client";
 
-import { useState } from "react";
-import { ActionsDrawer } from "./ActionsDrawer";
+import { useCallback, useState } from "react";
+import { useLiveLogs } from "../hooks/useLiveLogs";
 import { AlertsPanel } from "./AlertsPanel";
-import { PanelSplitter } from "./PanelSplitter";
+import { EventStream } from "./EventStream";
 import { TopNav } from "./TopNav";
 import { VoiceSession } from "./VoiceSession";
 
-const VOICE_MIN = 360;
-const VOICE_MAX = 760;
-const VOICE_DEFAULT = 520;
-
 export function DashboardShell() {
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [voiceWidth, setVoiceWidth] = useState(VOICE_DEFAULT);
+  const { entries: actionsLog, connected: logsConnected } = useLiveLogs();
+  const [micActive, setMicActive] = useState(false);
+  const [micStatus, setMicStatus] = useState("Muted");
+
+  const handleMicStatus = useCallback((label: string) => {
+    setMicStatus(label);
+  }, []);
 
   return (
     <div className="flex h-screen min-w-[1280px] flex-col overflow-hidden bg-[var(--color-shell)]">
       <TopNav
-        drawerOpen={drawerOpen}
-        onActionsClick={() => setDrawerOpen((v) => !v)}
+        micActive={micActive}
+        micStatus={micStatus}
+        onMicToggle={() => setMicActive((v) => !v)}
       />
       <main className="flex flex-1 min-h-0 overflow-hidden">
-        <VoiceSession width={voiceWidth} />
-        <PanelSplitter
-          width={voiceWidth}
-          setWidth={setVoiceWidth}
-          min={VOICE_MIN}
-          max={VOICE_MAX}
-        />
-        <AlertsPanel />
+        <div className="min-w-[360px] basis-[35%]">
+          <VoiceSession
+            active={micActive}
+            onActiveChange={setMicActive}
+            onStatusChange={handleMicStatus}
+          />
+        </div>
+        <div className="min-w-0 basis-[45%] border-l border-[var(--color-accent-edge)]">
+          <AlertsPanel />
+        </div>
+        <div className="min-w-[250px] basis-[20%]">
+          <EventStream log={actionsLog} connected={logsConnected} />
+        </div>
       </main>
-      <ActionsDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>
   );
 }

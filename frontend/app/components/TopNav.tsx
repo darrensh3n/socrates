@@ -1,13 +1,15 @@
 "use client";
 
-import { alerts, actionsLog } from "../data/mock";
+import { alerts } from "../data/mock";
 
 export function TopNav({
-  onActionsClick,
-  drawerOpen,
+  micActive,
+  micStatus,
+  onMicToggle,
 }: {
-  onActionsClick: () => void;
-  drawerOpen: boolean;
+  micActive: boolean;
+  micStatus: string;
+  onMicToggle: () => void;
 }) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-accent-edge)] bg-[var(--color-panel)] px-6">
@@ -20,7 +22,7 @@ export function TopNav({
 
       <div className="flex items-center gap-3">
         <span className="mono text-[12px] text-[var(--color-text-secondary)]">
-          IR-2026-05-09
+          Incident IR-2026-05-09
         </span>
         <span className="h-3 w-px bg-[var(--color-accent-edge)]" />
         <span className="flex items-center gap-2">
@@ -32,31 +34,30 @@ export function TopNav({
             LIVE
           </span>
         </span>
-      </div>
-
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="text-[11px] uppercase tracking-[0.18em] text-[var(--color-text-secondary)]">
-            Active alerts
-          </span>
-          <span className="mono inline-flex h-7 min-w-[2rem] items-center justify-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2 text-sm font-semibold text-[var(--color-accent)]">
-            {alerts.length}
-          </span>
-        </div>
-        <span className="h-5 w-px bg-[var(--color-accent-edge)]" />
+        <span className="h-3 w-px bg-[var(--color-accent-edge)]" />
         <button
           type="button"
-          onClick={onActionsClick}
-          aria-expanded={drawerOpen}
-          aria-controls="actions-drawer"
-          className="group flex items-center gap-2 rounded-md border border-[var(--color-accent-edge)] bg-[var(--color-accent-soft)] px-3 py-1.5 text-[12px] font-medium uppercase tracking-[0.18em] text-[var(--color-accent)] transition-colors hover:border-[var(--color-accent)] hover:bg-[rgba(137,207,240,0.22)]"
+          onClick={onMicToggle}
+          aria-pressed={micActive}
+          aria-label={micActive ? "Mute microphone" : "Unmute microphone"}
+          className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] transition-colors ${
+            micActive
+              ? "border-[#3ddc84] bg-[rgba(61,220,132,0.15)] text-[#3ddc84] shadow-[0_0_12px_rgba(61,220,132,0.35)]"
+              : "border-[#ff5f56] bg-[rgba(255,95,86,0.15)] text-[#ff5f56]"
+          }`}
         >
-          <ListIcon />
-          <span>Actions</span>
-          <span className="mono inline-flex h-5 min-w-[1.4rem] items-center justify-center rounded-sm border border-[var(--color-accent-edge)] bg-black/40 px-1 text-[10px] font-semibold tracking-normal text-[var(--color-accent)]">
-            {actionsLog.length}
-          </span>
+          <MicIcon muted={!micActive} />
+          <span>{micActive ? micStatus : "Mic muted"}</span>
         </button>
+      </div>
+
+      <div className="flex items-center gap-2.5">
+        <span className="text-[11px] uppercase tracking-[0.18em] text-[var(--color-text-secondary)]">
+          Active alerts
+        </span>
+        <span className="mono inline-flex h-7 min-w-[2rem] items-center justify-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2 text-sm font-semibold text-[var(--color-accent)]">
+          {alerts.length}
+        </span>
       </div>
     </header>
   );
@@ -83,11 +84,11 @@ function Logo() {
   );
 }
 
-function ListIcon() {
+function MicIcon({ muted }: { muted: boolean }) {
   return (
     <svg
-      width="14"
-      height="14"
+      width="13"
+      height="13"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -96,12 +97,11 @@ function ListIcon() {
       strokeLinejoin="round"
       aria-hidden
     >
-      <line x1="8" y1="6" x2="20" y2="6" />
-      <line x1="8" y1="12" x2="20" y2="12" />
-      <line x1="8" y1="18" x2="20" y2="18" />
-      <circle cx="4" cy="6" r="1" />
-      <circle cx="4" cy="12" r="1" />
-      <circle cx="4" cy="18" r="1" />
+      <rect x="9" y="3" width="6" height="12" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <line x1="12" y1="18" x2="12" y2="22" />
+      <line x1="8" y1="22" x2="16" y2="22" />
+      {muted && <line x1="3" y1="3" x2="21" y2="21" />}
     </svg>
   );
 }

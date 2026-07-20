@@ -34,6 +34,8 @@ export type ActionLogEntry = {
 
 export type SuggestedAction = {
   id: string;
+  /** Alert this recommendation responds to; rendered under that card. */
+  alertId: string;
   icon: "lock" | "freeze" | "slack" | "mail" | "doc";
   title: string;
   description: string;
@@ -147,6 +149,7 @@ export const alerts: Alert[] = [
 export const suggestedActions: SuggestedAction[] = [
   {
     id: "s1",
+    alertId: "a1",
     icon: "lock",
     title: "Lock olivia.kim account",
     description:
@@ -154,6 +157,7 @@ export const suggestedActions: SuggestedAction[] = [
   },
   {
     id: "s2",
+    alertId: "a3",
     icon: "freeze",
     title: "Quarantine admin.chen workstation",
     description:
@@ -161,6 +165,7 @@ export const suggestedActions: SuggestedAction[] = [
   },
   {
     id: "s3",
+    alertId: "a2",
     icon: "mail",
     title: "Notify Finance lead — wire block",
     description:
