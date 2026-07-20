@@ -1,6 +1,7 @@
 """Async Kafka consumer feeding the live-log WebSocket.
 
-Consumes ``soar.actions`` and ``voice.sessions`` into a small in-memory
+Consumes ``soar.actions``, ``voice.sessions`` and ``security.alerts``
+into a small in-memory
 buffer (last 100 events per topic, pruned to the last hour) and fans new
 events out to subscribed WebSocket clients via per-client queues.
 
@@ -22,11 +23,15 @@ from typing import Any
 
 from aiokafka import AIOKafkaConsumer
 
-from kafka_client import TOPIC_SOAR_ACTIONS, TOPIC_VOICE_SESSIONS
+from kafka_client import (
+    TOPIC_SECURITY_ALERTS,
+    TOPIC_SOAR_ACTIONS,
+    TOPIC_VOICE_SESSIONS,
+)
 
 logger = logging.getLogger(__name__)
 
-TOPICS = (TOPIC_SOAR_ACTIONS, TOPIC_VOICE_SESSIONS)
+TOPICS = (TOPIC_SOAR_ACTIONS, TOPIC_VOICE_SESSIONS, TOPIC_SECURITY_ALERTS)
 
 BUFFER_SIZE = 100
 BUFFER_MAX_AGE_SECONDS = 3600

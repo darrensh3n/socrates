@@ -2,7 +2,7 @@
 """Generate synthetic ECS-format security events and bulk-load them into Elasticsearch.
 
 Usage:
-    ELASTIC_USERNAME=elastic ELASTIC_PASSWORD=... python generate.py [--events N] [--days D] [--reset]
+    ELASTIC_USERNAME=elastic ELASTIC_PASSWORD=... python generate.py [--events N] [--days D] [--reset] [--index NAME]
 """
 
 import argparse
@@ -15,7 +15,10 @@ from elasticsearch import Elasticsearch
 from elasticsearch.helpers import streaming_bulk
 from faker import Faker
 
-INDEX = "botsv3"
+# Default deliberately differs from the real BOTSv3 index ("botsv3") so a
+# rerun of this generator can never mix synthetic events into — or, with
+# --reset, delete — the ingested dataset.
+INDEX = "synthetic-alerts"
 ES_URL = "http://localhost:9200"
 
 USERS = [
@@ -215,9 +218,9 @@ def seed_scenarios(profiles, start, end, counts):
     return events
 
 
-def actions(events):
+def actions(events, index):
     for e in events:
-        yield {"_index": INDEX, "_source": e}
+        yield {"_index": index, "_source": e}
 
 
 def main():
@@ -228,7 +231,13 @@ def main():
                    help="Time window in days to spread events across (default: 7)")
     p.add_argument("--reset", action="store_true",
                    help="Delete and recreate the index before loading")
+    p.add_argument("--index", default=INDEX,
+                   help=f"Target Elasticsearch index (default: {INDEX})")
     args = p.parse_args()
+
+    if args.index == "botsv3":
+        sys.exit("Refusing to write synthetic events into 'botsv3' — that index "
+                 "holds the real BOTSv3 dataset. Pick another --index.")
 
     user = os.environ.get("ELASTIC_USERNAME")
     password = os.environ.get("ELASTIC_PASSWORD")
@@ -239,12 +248,12 @@ def main():
     if not es.ping():
         sys.exit(f"Could not connect to Elasticsearch at {ES_URL}")
 
-    if args.reset and es.indices.exists(index=INDEX):
-        print(f"Deleting existing index '{INDEX}' ...")
-        es.indices.delete(index=INDEX)
-    if not es.indices.exists(index=INDEX):
-        print(f"Creating index '{INDEX}' ...")
-        es.indices.create(index=INDEX, mappings={
+    if args.reset and es.indices.exists(index=args.index):
+        print(f"Deleting existing index '{args.index}' ...")
+        es.indices.delete(index=args.index)
+    if not es.indices.exists(index=args.index):
+        print(f"Creating index '{args.index}' ...")
+        es.indices.create(index=args.index, mappings={
             "properties": {
                 "source": {"properties": {"ip": {"type": "ip"}}},
             },
@@ -271,12 +280,12 @@ def main():
     all_events = random_events + scenario_events
     random.shuffle(all_events)
     total = len(all_events)
-    print(f"Bulk loading {total} events into '{INDEX}' ...")
+    print(f"Bulk loading {total} events into '{args.index}' ...")
 
     chunk = 1000
     sent = 0
     failed = 0
-    for ok, _info in streaming_bulk(es, actions(all_events), chunk_size=chunk,
+    for ok, _info in streaming_bulk(es, actions(all_events, args.index), chunk_size=chunk,
                                     raise_on_error=False, max_retries=3):
         sent += 1
         if not ok:
@@ -285,8 +294,8 @@ def main():
             pct = sent * 100 // total
             print(f"  ... {sent}/{total} ({pct}%)")
 
-    es.indices.refresh(index=INDEX)
-    indexed = es.count(index=INDEX)["count"]
+    es.indices.refresh(index=args.index)
+    indexed = es.count(index=args.index)["count"]
 
     expected = sum(counts.values())
     print()
@@ -298,7 +307,7 @@ def main():
     if failed:
         print(f"  {'(bulk failures)':30s} {failed:>6}")
     print()
-    print(f"Documents in '{INDEX}': {indexed}")
+    print(f"Documents in '{args.index}': {indexed}")
     if indexed >= expected:
         print("Index count matches generated event total.")
     else:

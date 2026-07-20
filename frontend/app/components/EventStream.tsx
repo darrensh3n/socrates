@@ -35,6 +35,12 @@ const SOURCE_STYLES: Record<
       "border-[rgba(190,160,255,0.45)] bg-[rgba(190,160,255,0.1)] text-[#c9b3ff]",
     rail: "bg-[#c9b3ff]",
   },
+  alert: {
+    label: "ALERT",
+    badge:
+      "border-[rgba(255,178,94,0.45)] bg-[rgba(255,178,94,0.1)] text-[#ffb45e]",
+    rail: "bg-[#ffb45e]",
+  },
 };
 
 type Filter = "all" | LogSource;
@@ -43,6 +49,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "soar", label: "Actions" },
   { id: "voice", label: "Voice" },
+  { id: "alert", label: "Alerts" },
 ];
 
 export function EventStream({

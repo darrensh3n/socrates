@@ -10,7 +10,7 @@ type LogFrame = {
 };
 
 /** Where a log entry came from, for badges and filtering in the UI. */
-export type LogSource = "soar" | "voice";
+export type LogSource = "soar" | "voice" | "alert";
 
 export type LiveLogEntry = ActionLogEntry & { source: LogSource };
 
@@ -116,10 +116,46 @@ function voiceEntry(id: string, event: Record<string, unknown>): ActionLogEntry 
   };
 }
 
+function alertEntry(id: string, event: Record<string, unknown>): ActionLogEntry {
+  // Shape published by scripts/replay_alerts.py: nested `event` object plus
+  // flattened user/host/scenario/etc. convenience fields.
+  const ecs =
+    typeof event.event === "object" && event.event !== null
+      ? (event.event as Record<string, unknown>)
+      : {};
+  const action =
+    typeof ecs.action === "string"
+      ? ecs.action
+      : typeof ecs.dataset === "string"
+        ? ecs.dataset
+        : "security event";
+  const parts: string[] = [];
+  if (typeof event.user === "string" && event.user) parts.push(event.user);
+  if (typeof event.host === "string" && event.host) parts.push(event.host);
+  if (typeof event.source_country === "string" && event.source_country) {
+    parts.push(event.source_country);
+  }
+  if (typeof event.scenario === "string" && event.scenario) {
+    parts.push(humanize(event.scenario));
+  }
+  return {
+    id,
+    icon: soarIcon(action),
+    description: humanize(action),
+    detail: parts.join(" — ") || undefined,
+    timestamp: timeOf(event),
+    status: ecs.outcome === "failure" ? "failed" : "done",
+  };
+}
+
 function toEntry(frame: LogFrame, id: string): LiveLogEntry {
-  return frame.topic === "soar.actions"
-    ? { ...soarEntry(id, frame.event), source: "soar" }
-    : { ...voiceEntry(id, frame.event), source: "voice" };
+  if (frame.topic === "soar.actions") {
+    return { ...soarEntry(id, frame.event), source: "soar" };
+  }
+  if (frame.topic === "security.alerts") {
+    return { ...alertEntry(id, frame.event), source: "alert" };
+  }
+  return { ...voiceEntry(id, frame.event), source: "voice" };
 }
 
 /**
