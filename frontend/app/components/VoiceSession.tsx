@@ -99,8 +99,6 @@ export function VoiceSession({
       ws.close();
     }
     wsRef.current = null;
-
-    setStatus("muted");
   }, []);
 
   const finalizeCurrent = useCallback(() => {
@@ -155,6 +153,8 @@ export function VoiceSession({
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
+      ws.onopen = () => setStatus("listening");
+
       worklet.port.onmessage = (e: MessageEvent<Float32Array>) => {
         if (ws.readyState !== WebSocket.OPEN) return;
         ws.send(floatToPCM16(e.data));
@@ -193,10 +193,12 @@ export function VoiceSession({
       ws.onclose = () => {
         finalizeCurrent();
         stopCapture();
+        setStatus("muted");
         onActiveChange(false);
       };
       ws.onerror = () => {
         stopCapture();
+        setStatus("muted");
         onActiveChange(false);
       };
     } catch (err) {
