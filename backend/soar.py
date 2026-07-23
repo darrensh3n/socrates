@@ -15,6 +15,7 @@ from typing import Any
 
 from es_client import get_es
 from jira_client import create_ticket
+from kafka_client import TOPIC_SOAR_ACTIONS, publish
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +70,22 @@ async def execute_action(intent: str, params: dict[str, Any]) -> str:
         doc_id = resp.get("_id", "?")
     except Exception as e:
         logger.exception("soar action write failed intent=%s", intent)
+        await publish(
+            TOPIC_SOAR_ACTIONS,
+            {**doc, "status": "failed", "error": str(e)},
+            key=params.get("user") or intent,
+        )
         return (
             f"SOC ACTION intent={intent} state=failed\n"
             f"error: {e}\n"
             "Tell the analyst the action could not be recorded."
         )
+
+    await publish(
+        TOPIC_SOAR_ACTIONS,
+        {**doc, "es_doc_id": doc_id},
+        key=params.get("user") or intent,
+    )
 
     ticket = await create_ticket(intent, params, doc_id, doc["executed_by"])
     ticket_lines = ""

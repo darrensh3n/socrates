@@ -1,7 +1,14 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { alerts, type Alert, type Severity } from "../data/mock";
+import {
+  alerts,
+  suggestedActions,
+  type Alert,
+  type Severity,
+  type SuggestedAction,
+} from "../data/mock";
+import { ActionIcon } from "./icons";
 
 const SEVERITY_STYLES: Record<
   Severity,
@@ -160,6 +167,7 @@ function ClearIcon() {
 function AlertCard({ alert }: { alert: Alert }) {
   const [open, setOpen] = useState(false);
   const styles = SEVERITY_STYLES[alert.severity];
+  const suggestion = suggestedActions.find((s) => s.alertId === alert.id);
   return (
     <article
       className={`group rounded-md border border-[rgba(137,207,240,0.1)] border-l-4 ${styles.border} bg-[rgba(255,255,255,0.01)] transition-colors hover:border-[var(--color-accent-edge)] hover:bg-[var(--color-panel-hover)]`}
@@ -194,7 +202,38 @@ function AlertCard({ alert }: { alert: Alert }) {
           <Detail label="Timestamp" value={alert.timestamp} mono />
         </div>
       )}
+
+      {suggestion && <InlineSuggestion suggestion={suggestion} />}
     </article>
+  );
+}
+
+function InlineSuggestion({ suggestion }: { suggestion: SuggestedAction }) {
+  return (
+    <div className="flex items-start gap-3 border-t border-[rgba(137,207,240,0.1)] bg-[rgba(137,207,240,0.04)] px-5 py-3">
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--color-accent-edge)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+        <ActionIcon name={suggestion.icon} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="mono shrink-0 rounded-sm border border-[var(--color-accent-edge)] px-1.5 py-px text-[9px] font-semibold tracking-[0.14em] text-[var(--color-accent)]">
+            SUGGESTED
+          </span>
+          <p className="truncate text-[13px] font-medium text-white">
+            {suggestion.title}
+          </p>
+        </div>
+        <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
+          {suggestion.description}
+        </p>
+      </div>
+      <button
+        type="button"
+        className="shrink-0 self-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-black transition-opacity hover:opacity-90"
+      >
+        Approve
+      </button>
+    </div>
   );
 }
 

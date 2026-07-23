@@ -6,8 +6,10 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from websockets.asyncio.client import connect as ws_connect
@@ -35,6 +37,13 @@ from agent import (  # noqa: E402
     route_intent,
 )
 from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
+from kafka_client import (  # noqa: E402
+    TOPIC_VOICE_SESSIONS,
+    publish,
+    start_producer,
+    stop_producer,
+)
+import kafka_consumer  # noqa: E402
 
 
 @asynccontextmanager
@@ -53,8 +62,22 @@ async def lifespan(_app: FastAPI):
         # until the index can be created. Log and continue.
         logger.exception("failed to ensure soar_actions index")
     try:
+        await start_producer()
+    except Exception:
+        # Non-fatal: events are best-effort. publish() no-ops until the
+        # producer is up, so voice flow keeps working without Kafka.
+        logger.exception("failed to start kafka producer")
+    # Consumer loop handles broker loss internally, so start_consumer only
+    # fails on programming errors — still guard so the API always boots.
+    try:
+        await kafka_consumer.start_consumer()
+    except Exception:
+        logger.exception("failed to start kafka consumer")
+    try:
         yield
     finally:
+        await kafka_consumer.stop_consumer()
+        await stop_producer()
         await client.close()
         set_es(None)
 
@@ -150,18 +173,87 @@ def root() -> dict[str, str]:
     return {"message": "Socrates API"}
 
 
+@app.websocket("/ws/logs")
+async def logs_ws(ws: WebSocket) -> None:
+    """Live log stream: buffered events first, then events as they arrive.
+
+    Each frame is one JSON object: {"topic": ..., "event": ...}.
+    """
+    await ws.accept()
+    queue = kafka_consumer.subscribe()
+
+    async def forward() -> None:
+        for entry in kafka_consumer.snapshot():
+            await ws.send_json(entry)
+        while True:
+            await ws.send_json(await queue.get())
+
+    async def drain() -> None:
+        # We never expect client frames; this exists to notice disconnects
+        # promptly instead of waiting for the next send to fail.
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+
+    tasks = [asyncio.create_task(forward()), asyncio.create_task(drain())]
+    try:
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for p in pending:
+            p.cancel()
+            try:
+                await p
+            except (asyncio.CancelledError, Exception):
+                pass
+    except WebSocketDisconnect:
+        pass
+    finally:
+        kafka_consumer.unsubscribe(queue)
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+
+
 @app.websocket("/ws/voice")
 async def voice_ws(browser: WebSocket) -> None:
     await browser.accept()
 
+    session_id = uuid4().hex
+    session_started = datetime.now(timezone.utc)
+    await publish(
+        TOPIC_VOICE_SESSIONS,
+        {
+            "event": "session_started",
+            "session_id": session_id,
+            "@timestamp": session_started.isoformat(),
+        },
+        key=session_id,
+    )
+
+    async def publish_session_ended(reason: str) -> None:
+        ended = datetime.now(timezone.utc)
+        await publish(
+            TOPIC_VOICE_SESSIONS,
+            {
+                "event": "session_ended",
+                "session_id": session_id,
+                "reason": reason,
+                "duration_seconds": (ended - session_started).total_seconds(),
+                "@timestamp": ended.isoformat(),
+            },
+            key=session_id,
+        )
+
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         logger.error("OPENAI_API_KEY not set; closing voice ws")
+        await publish_session_ended("no_api_key")
         await browser.close(code=1011)
         return
 
     headers = {"Authorization": f"Bearer {api_key}"}
 
+    end_reason = "closed"
     try:
         # Legacy websockets.connect() forwards additional_headers to asyncio's
         # create_connection() on Python 3.13+, which rejects it. Use the asyncio
@@ -213,6 +305,7 @@ async def voice_ws(browser: WebSocket) -> None:
                     transcript = transcripts.get(item_id, "").strip()
 
                 texts: list[str] = []
+                turn_intent = "unknown"
                 if not transcript:
                     err = transcription_failed.pop(item_id, None)
                     if err:
@@ -239,9 +332,11 @@ async def voice_ws(browser: WebSocket) -> None:
                     decision = parse_yes_no(transcript)
                     if decision == "yes":
                         pending["action"] = None
+                        turn_intent = pa["intent"]
                         texts.append(await execute_action(pa["intent"], pa["params"]))
                     elif decision == "no":
                         pending["action"] = None
+                        turn_intent = pa["intent"]
                         texts.append(aborted_block(pa["intent"]))
                     else:
                         # Re-classify as a possible new request (escape hatch).
@@ -264,6 +359,7 @@ async def voice_ws(browser: WebSocket) -> None:
                         else:
                             # Supersede the pending action with the new request.
                             prev_intent = pa["intent"]
+                            turn_intent = result["intent"]
                             pending["action"] = None
                             if result["kind"] == "action":
                                 pending["action"] = {
@@ -287,6 +383,7 @@ async def voice_ws(browser: WebSocket) -> None:
                         texts.append(f"SOC DATA: agent error: {e}")
 
                     if result is not None:
+                        turn_intent = result["intent"]
                         texts.append(result["text"])
                         if result["kind"] == "action":
                             pending["action"] = {
@@ -298,6 +395,20 @@ async def voice_ws(browser: WebSocket) -> None:
                 transcripts.pop(item_id, None)
                 transcript_ready.pop(item_id, None)
                 transcription_failed.pop(item_id, None)
+
+                await publish(
+                    TOPIC_VOICE_SESSIONS,
+                    {
+                        "event": "turn",
+                        "session_id": session_id,
+                        "analyst": os.environ.get("SOAR_OPERATOR", "voice-analyst"),
+                        "transcript": transcript,
+                        "intent": turn_intent,
+                        "results": texts,
+                        "@timestamp": datetime.now(timezone.utc).isoformat(),
+                    },
+                    key=session_id,
+                )
 
                 for text in texts:
                     await oai.send(
@@ -420,9 +531,13 @@ async def voice_ws(browser: WebSocket) -> None:
                         t.cancel()
     except WebSocketDisconnect:
         logger.info("browser disconnected")
+        end_reason = "disconnect"
     except Exception:
         logger.exception("voice bridge error")
+        end_reason = "error"
         try:
             await browser.close(code=1011)
         except Exception:
             pass
+    finally:
+        await publish_session_ended(end_reason)
