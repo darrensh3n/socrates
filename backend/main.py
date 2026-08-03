@@ -484,10 +484,15 @@ async def voice_ws(browser: WebSocket) -> None:
                         item_id = evt.get("item_id", "")
                         if item_id:
                             # Prefer the full transcript over accumulated deltas.
-                            transcripts[item_id] = evt.get("transcript", "") or transcripts.get(
+                            text = evt.get("transcript", "") or transcripts.get(
                                 item_id, ""
                             )
+                            transcripts[item_id] = text
                             _ensure_event(item_id).set()
+                            if text.strip():
+                                await browser.send_json(
+                                    {"type": "user_transcript", "text": text}
+                                )
                     elif t == "conversation.item.input_audio_transcription.failed":
                         item_id = evt.get("item_id", "")
                         err = evt.get("error") or {}

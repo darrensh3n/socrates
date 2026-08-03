@@ -173,6 +173,7 @@ export function VoiceSession({
         try {
           const msg = JSON.parse(e.data) as
             | { type: "transcript"; text: string }
+            | { type: "user_transcript"; text: string }
             | { type: "status"; value: Status }
             | { type: "ready" }
             | { type: string; [k: string]: unknown };
@@ -180,6 +181,19 @@ export function VoiceSession({
             const delta = (msg as { text: string }).text;
             currentTextRef.current += delta;
             setCurrentText(currentTextRef.current);
+          } else if (msg.type === "user_transcript" && typeof (msg as { text?: unknown }).text === "string") {
+            const text = (msg as { text: string }).text.trim();
+            if (text) {
+              setLiveMessages((prev) => [
+                ...prev,
+                {
+                  id: `live-you-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  speaker: "you",
+                  text,
+                  timestamp: nowStamp(),
+                },
+              ]);
+            }
           } else if (msg.type === "status") {
             const v = (msg as { value: Status }).value;
             setStatus(v);
