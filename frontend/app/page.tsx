@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { auth0 } from "@/lib/auth0";
 import { DashboardShell } from "./components/DashboardShell";
 
@@ -7,8 +8,8 @@ export default async function Home() {
   if (!session) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4">
-        <a href="/auth/login?screen_hint=signup">Signup</a>
-        <a href="/auth/login">Login</a>
+        <Link href="/auth/login?screen_hint=signup">Signup</Link>
+        <Link href="/auth/login">Login</Link>
       </div>
     );
   }

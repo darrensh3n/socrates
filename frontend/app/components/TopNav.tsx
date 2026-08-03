@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { alerts } from "../data/mock";
 
 export function TopNav({
@@ -59,12 +60,12 @@ export function TopNav({
           {alerts.length}
         </span>
         <span className="h-3 w-px bg-[var(--color-accent-edge)]" />
-        <a
+        <Link
           href="/auth/logout"
           className="text-[11px] uppercase tracking-[0.18em] text-[var(--color-text-secondary)] hover:text-white"
         >
           Logout
-        </a>
+        </Link>
       </div>
     </header>
   );
