@@ -40,7 +40,10 @@ services:
       JIRA_SUMMARY_MODEL: ${JIRA_SUMMARY_MODEL:-llama-3.3-70b-versatile}
       SOAR_OPERATOR: ${SOAR_OPERATOR:-voice-analyst}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      FRONTEND_INTERNAL_URL: http://frontend:3000
     depends_on:
+      frontend:
+        condition: service_started
       elasticsearch:
         condition: service_healthy
       kafka:

@@ -37,6 +37,7 @@ from agent import (  # noqa: E402
     route_intent,
 )
 from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
+from auth import Unauthenticated, verify_session  # noqa: E402
 from kafka_client import (  # noqa: E402
     TOPIC_VOICE_SESSIONS,
     publish,
@@ -179,6 +180,12 @@ async def logs_ws(ws: WebSocket) -> None:
 
     Each frame is one JSON object: {"topic": ..., "event": ...}.
     """
+    try:
+        await verify_session(ws.headers.get("cookie"))
+    except Unauthenticated:
+        await ws.close(code=4401)
+        return
+
     await ws.accept()
     queue = kafka_consumer.subscribe()
 
@@ -216,6 +223,12 @@ async def logs_ws(ws: WebSocket) -> None:
 
 @app.websocket("/ws/voice")
 async def voice_ws(browser: WebSocket) -> None:
+    try:
+        await verify_session(browser.headers.get("cookie"))
+    except Unauthenticated:
+        await browser.close(code=4401)
+        return
+
     await browser.accept()
 
     session_id = uuid4().hex
