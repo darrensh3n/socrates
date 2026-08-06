@@ -34,4 +34,7 @@ async def verify_session(cookie_header: str | None) -> dict:
     if resp.status_code != 200:
         raise Unauthenticated("invalid session")
 
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise Unauthenticated("session check returned non-JSON") from exc
