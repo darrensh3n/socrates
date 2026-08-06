@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { alerts } from "../data/mock";
 
 export function TopNav({
@@ -58,6 +59,13 @@ export function TopNav({
         <span className="mono inline-flex h-7 min-w-[2rem] items-center justify-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2 text-sm font-semibold text-[var(--color-accent)]">
           {alerts.length}
         </span>
+        <span className="h-3 w-px bg-[var(--color-accent-edge)]" />
+        <Link
+          href="/auth/logout"
+          className="text-[11px] uppercase tracking-[0.18em] text-[var(--color-text-secondary)] hover:text-white"
+        >
+          Logout
+        </Link>
       </div>
     </header>
   );
