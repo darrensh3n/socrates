@@ -1,14 +1,95 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  alerts,
   suggestedActions,
   type Alert,
   type Severity,
   type SuggestedAction,
 } from "../data/mock";
+import type { LiveAlertFrame } from "../hooks/useLiveLogs";
 import { ActionIcon } from "./icons";
+
+const SEVERITY_ORDER: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+const VALID_SEVERITIES = new Set<Severity>(["critical", "high", "medium", "low"]);
+
+const MAX_ALERTS = 200;
+
+/** security.alerts frames arrive pre-classified — scripts/replay_alerts.py
+ * stamps severity/confidence/event_type using the same rules as
+ * backend/alerts.py (single source of truth, no logic duplicated here). */
+function alertFromFrame(id: string, event: Record<string, unknown>): Alert {
+  const severity =
+    typeof event.severity === "string" && VALID_SEVERITIES.has(event.severity as Severity)
+      ? (event.severity as Severity)
+      : "low";
+  return {
+    id,
+    severity,
+    username: typeof event.user === "string" ? event.user : "unknown",
+    eventType: typeof event.event_type === "string" ? event.event_type : "Security event",
+    sourceIp: typeof event.source_ip === "string" ? event.source_ip : "",
+    country: typeof event.source_country === "string" ? event.source_country : "",
+    timestamp:
+      typeof event["@timestamp"] === "string" ? (event["@timestamp"] as string) : "",
+    confidence: typeof event.confidence === "number" ? event.confidence : 50,
+  };
+}
+
+function sortAlerts(list: Alert[]): Alert[] {
+  return [...list].sort((a, b) => {
+    const bySeverity = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+    if (bySeverity !== 0) return bySeverity;
+    return b.timestamp.localeCompare(a.timestamp);
+  });
+}
+
+/** Same-origin in Docker (nginx :80); override with NEXT_PUBLIC_API_URL for local dev. */
+function apiUrl(path: string): string {
+  const base = process.env.NEXT_PUBLIC_API_URL ?? "";
+  return `${base}${path}`;
+}
+
+function useAlerts(liveFrames: LiveAlertFrame[]): {
+  alerts: Alert[];
+  loading: boolean;
+} {
+  const [seeded, setSeeded] = useState<Alert[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl("/api/alerts?limit=50"), { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then((data: { alerts: Alert[] }) => {
+        if (!cancelled) setSeeded(data.alerts);
+      })
+      .catch(() => {
+        if (!cancelled) setSeeded([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const merged = useMemo(() => {
+    const live = liveFrames.map((f) => alertFromFrame(f.id, f.event));
+    const seenIds = new Set(live.map((a) => a.id));
+    const rest = seeded.filter((a) => !seenIds.has(a.id));
+    return sortAlerts([...live, ...rest]).slice(0, MAX_ALERTS);
+  }, [seeded, liveFrames]);
+
+  return { alerts: merged, loading };
+}
 
 const SEVERITY_STYLES: Record<
   Severity,
@@ -39,8 +120,9 @@ const SEVERITY_STYLES: Record<
   },
 };
 
-export function AlertsPanel() {
+export function AlertsPanel({ liveFrames }: { liveFrames: LiveAlertFrame[] }) {
   const [query, setQuery] = useState("");
+  const { alerts, loading } = useAlerts(liveFrames);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -49,7 +131,7 @@ export function AlertsPanel() {
       [a.username, a.eventType, a.sourceIp, a.country]
         .some((field) => field.toLowerCase().includes(q)),
     );
-  }, [query]);
+  }, [query, alerts]);
 
   return (
     <section className="flex h-full min-h-0 flex-1 min-w-0 flex-col bg-[var(--color-panel)]">
@@ -61,9 +143,11 @@ export function AlertsPanel() {
           </h2>
         </div>
         <span className="mono text-[11px] text-[var(--color-text-secondary)]">
-          {query
-            ? `${filtered.length} of ${alerts.length} match`
-            : "Last 5 minutes · auto-refresh"}
+          {loading
+            ? "Loading…"
+            : query
+              ? `${filtered.length} of ${alerts.length} match`
+              : `${alerts.length} alerts`}
         </span>
       </header>
 
@@ -74,8 +158,16 @@ export function AlertsPanel() {
       <div className="scrollbox flex-1 space-y-3 overflow-y-auto px-8 pb-8">
         {filtered.length === 0 ? (
           <p className="px-2 py-6 text-center text-[12px] text-[var(--color-text-secondary)]">
-            No alerts match{" "}
-            <span className="mono text-white">&ldquo;{query}&rdquo;</span>
+            {loading ? (
+              "Loading alerts…"
+            ) : query ? (
+              <>
+                No alerts match{" "}
+                <span className="mono text-white">&ldquo;{query}&rdquo;</span>
+              </>
+            ) : (
+              "No alerts yet."
+            )}
           </p>
         ) : (
           filtered.map((a) => <AlertCard key={a.id} alert={a} />)

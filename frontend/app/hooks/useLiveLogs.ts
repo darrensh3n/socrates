@@ -14,8 +14,13 @@ export type LogSource = "soar" | "voice" | "alert";
 
 export type LiveLogEntry = ActionLogEntry & { source: LogSource };
 
+/** Raw security.alerts frame, kept alongside the transformed EventStream
+ * entry so AlertsPanel can classify it into the Alert shape independently. */
+export type LiveAlertFrame = { id: string; event: Record<string, unknown> };
+
 export type LiveLogs = {
   entries: LiveLogEntry[];
+  alertFrames: LiveAlertFrame[];
   /** True while the /ws/logs socket is open; false during reconnects. */
   connected: boolean;
 };
@@ -165,6 +170,7 @@ function toEntry(frame: LogFrame, id: string): LiveLogEntry {
  */
 export function useLiveLogs(): LiveLogs {
   const [entries, setEntries] = useState<LiveLogEntry[]>([]);
+  const [alertFrames, setAlertFrames] = useState<LiveAlertFrame[]>([]);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -179,6 +185,7 @@ export function useLiveLogs(): LiveLogs {
       ws.onopen = () => {
         setConnected(true);
         setEntries([]);
+        setAlertFrames([]);
       };
       ws.onmessage = (msg) => {
         let frame: LogFrame;
@@ -188,8 +195,14 @@ export function useLiveLogs(): LiveLogs {
           return;
         }
         if (!frame || typeof frame.topic !== "string" || !frame.event) return;
-        const entry = toEntry(frame, `log-${seq++}`);
+        const id = `log-${seq++}`;
+        const entry = toEntry(frame, id);
         setEntries((prev) => [...prev, entry].slice(-MAX_ENTRIES));
+        if (frame.topic === "security.alerts") {
+          setAlertFrames((prev) =>
+            [...prev, { id, event: frame.event }].slice(-MAX_ENTRIES),
+          );
+        }
       };
       ws.onclose = () => {
         setConnected(false);
@@ -206,5 +219,5 @@ export function useLiveLogs(): LiveLogs {
     };
   }, []);
 
-  return { entries, connected };
+  return { entries, alertFrames, connected };
 }

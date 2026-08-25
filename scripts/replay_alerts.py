@@ -34,9 +34,15 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterator
 
 from elasticsearch import Elasticsearch
+
+# Severity/confidence classification lives in one place — backend/alerts.py —
+# so a live-replayed alert and one fetched via GET /api/alerts always agree.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from alerts import classify, event_type_label  # noqa: E402
 
 TOPIC = "security.alerts"
 ES_URL = os.environ.get("ELASTIC_URL", "http://localhost:9200")
@@ -74,7 +80,9 @@ def get_field(doc: dict[str, Any], path: str) -> Any:
     return node
 
 
-def build_alert(doc: dict[str, Any], source_index: str, speed: float) -> dict[str, Any]:
+def build_alert(
+    doc: dict[str, Any], doc_id: str, source_index: str, speed: float
+) -> dict[str, Any]:
     """Normalize a source document into the alert shape published to Kafka."""
     event = {
         "action": get_field(doc, "event.action"),
@@ -82,10 +90,14 @@ def build_alert(doc: dict[str, Any], source_index: str, speed: float) -> dict[st
         "outcome": get_field(doc, "event.outcome"),
         "dataset": get_field(doc, "event.dataset"),
     }
+    severity, confidence = classify(doc, doc_id)
     alert: dict[str, Any] = {
         "original_timestamp": get_field(doc, "@timestamp"),
         "replay": {"source_index": source_index, "speed": speed},
         "event": {k: v for k, v in event.items() if v is not None},
+        "severity": severity,
+        "confidence": confidence,
+        "event_type": event_type_label(doc),
     }
     for out_key, path in (
         ("user", "user.name"),
@@ -111,7 +123,7 @@ def iter_events(
     index: str,
     start: datetime | None,
     end: datetime | None,
-) -> Iterator[tuple[datetime, dict[str, Any]]]:
+) -> Iterator[tuple[datetime, dict[str, Any], str]]:
     """Yield (timestamp, source_doc) in chronological order via PIT +
     search_after so pagination is stable across identical timestamps."""
     time_range: dict[str, str] = {}
@@ -152,7 +164,7 @@ def iter_events(
                 except ValueError:
                     logger.warning("skipping unparseable @timestamp: %r", ts_raw)
                     continue
-                yield ts, hit["_source"]
+                yield ts, hit["_source"], hit["_id"]
     finally:
         try:
             es.close_point_in_time(id=pit_id)
@@ -183,7 +195,7 @@ async def replay(args: argparse.Namespace, es: Elasticsearch) -> None:
     capped = 0
 
     try:
-        for ts, doc in iter_events(es, args.index, args.start, args.end):
+        for ts, doc, doc_id in iter_events(es, args.index, args.start, args.end):
             if dataset_start is None:
                 dataset_start = ts
                 wall_start = time.monotonic()
@@ -198,7 +210,7 @@ async def replay(args: argparse.Namespace, es: Elasticsearch) -> None:
                 await asyncio.sleep(delay)
             last_sent = time.monotonic()
 
-            alert = build_alert(doc, args.index, args.speed)
+            alert = build_alert(doc, doc_id, args.index, args.speed)
             alert["@timestamp"] = to_iso(datetime.now(timezone.utc))
             key = alert.get("host") or alert.get("user")
 

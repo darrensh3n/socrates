@@ -8,7 +8,8 @@ import { TopNav } from "./TopNav";
 import { VoiceSession } from "./VoiceSession";
 
 export function DashboardShell() {
-  const { entries: actionsLog, connected: logsConnected } = useLiveLogs();
+  const { entries: actionsLog, alertFrames, connected: logsConnected } =
+    useLiveLogs();
   const [micActive, setMicActive] = useState(false);
   const [micStatus, setMicStatus] = useState("Muted");
 
@@ -32,7 +33,7 @@ export function DashboardShell() {
           />
         </div>
         <div className="min-w-0 basis-[45%] border-l border-[var(--color-accent-edge)]">
-          <AlertsPanel />
+          <AlertsPanel liveFrames={alertFrames} />
         </div>
         <div className="min-w-[250px] basis-[20%]">
           <EventStream log={actionsLog} connected={logsConnected} />
