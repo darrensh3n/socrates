@@ -146,8 +146,13 @@ def _session_update() -> dict:
             "audio": {
                 "input": {
                     "format": {"type": "audio/pcm", "rate": 24000},
-                    # Analyst speech → text for LangGraph routing.
-                    "transcription": {"model": OPENAI_TRANSCRIPTION_MODEL},
+                    # Analyst speech → text for LangGraph routing. Pin
+                    # language so noise/silence doesn't get auto-detected as
+                    # another language and hallucinated into a transcript.
+                    "transcription": {
+                        "model": OPENAI_TRANSCRIPTION_MODEL,
+                        "language": "en",
+                    },
                     "turn_detection": {
                         "type": "server_vad",
                         "threshold": 0.7,

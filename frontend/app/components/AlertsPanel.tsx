@@ -56,7 +56,7 @@ function apiUrl(path: string): string {
   return `${base}${path}`;
 }
 
-function useAlerts(liveFrames: LiveAlertFrame[]): {
+export function useAlerts(liveFrames: LiveAlertFrame[]): {
   alerts: Alert[];
   loading: boolean;
 } {
@@ -120,9 +120,14 @@ const SEVERITY_STYLES: Record<
   },
 };
 
-export function AlertsPanel({ liveFrames }: { liveFrames: LiveAlertFrame[] }) {
+export function AlertsPanel({
+  alerts,
+  loading,
+}: {
+  alerts: Alert[];
+  loading: boolean;
+}) {
   const [query, setQuery] = useState("");
-  const { alerts, loading } = useAlerts(liveFrames);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
