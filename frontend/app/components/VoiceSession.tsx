@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { transcript, type TranscriptMessage } from "../data/mock";
+import type { TranscriptMessage } from "../data/mock";
 
 const TARGET_SAMPLE_RATE = 24000;
 
@@ -70,8 +70,10 @@ export function VoiceSession({
   const workletRef = useRef<AudioWorkletNode | null>(null);
   const playerRef = useRef<AudioWorkletNode | null>(null);
   const currentTextRef = useRef("");
+  const captureIdRef = useRef(0);
 
   const stopCapture = useCallback(() => {
+    captureIdRef.current += 1;
     workletRef.current?.port.close();
     workletRef.current?.disconnect();
     workletRef.current = null;
@@ -118,6 +120,9 @@ export function VoiceSession({
   }, []);
 
   const startCapture = useCallback(async () => {
+    const captureId = ++captureIdRef.current;
+    const stillCurrent = () => captureIdRef.current === captureId;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -127,6 +132,10 @@ export function VoiceSession({
           autoGainControl: true,
         },
       });
+      if (!stillCurrent()) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const AudioCtx =
@@ -134,10 +143,16 @@ export function VoiceSession({
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      if (!stillCurrent()) {
+        ctx.close().catch(() => {});
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       ctxRef.current = ctx;
 
       await ctx.audioWorklet.addModule("/pcm-worklet.js");
       await ctx.audioWorklet.addModule("/pcm-player-worklet.js");
+      if (!stillCurrent()) return;
 
       const source = ctx.createMediaStreamSource(stream);
       sourceRef.current = source;
@@ -250,9 +265,6 @@ export function VoiceSession({
       </header>
 
       <div className="scrollbox flex-1 space-y-8 overflow-y-auto px-8 pb-8">
-        {transcript.map((m) => (
-          <TranscriptBubble key={m.id} message={m} />
-        ))}
         {liveMessages.map((m) => (
           <TranscriptBubble key={m.id} message={m} />
         ))}

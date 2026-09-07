@@ -1,16 +1,15 @@
 "use client";
 
-import Link from "next/link";
-import { alerts } from "../data/mock";
-
 export function TopNav({
   micActive,
   micStatus,
   onMicToggle,
+  activeAlertCount,
 }: {
   micActive: boolean;
   micStatus: string;
   onMicToggle: () => void;
+  activeAlertCount: number;
 }) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--color-accent-edge)] bg-[var(--color-panel)] px-6">
@@ -57,15 +56,18 @@ export function TopNav({
           Active alerts
         </span>
         <span className="mono inline-flex h-7 min-w-[2rem] items-center justify-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2 text-sm font-semibold text-[var(--color-accent)]">
-          {alerts.length}
+          {activeAlertCount}
         </span>
         <span className="h-3 w-px bg-[var(--color-accent-edge)]" />
-        <Link
+        {/* Plain anchor, not next/link Link: Link prefetches this href in
+            the background just by being on screen, which silently fires
+            the server-side /auth/logout route and kills the session. */}
+        <a
           href="/auth/logout"
           className="text-[11px] uppercase tracking-[0.18em] text-[var(--color-text-secondary)] hover:text-white"
         >
           Logout
-        </Link>
+        </a>
       </div>
     </header>
   );

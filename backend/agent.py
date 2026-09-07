@@ -171,6 +171,10 @@ async def classify_node(state: AgentState) -> AgentState:
             response_format={"type": "json_object"},
             temperature=0,
             max_tokens=300,
+            # gpt-oss models spend hidden reasoning tokens before the JSON
+            # answer; keep effort low so classification never gets truncated
+            # mid-reasoning on a small max_tokens budget.
+            reasoning_effort="low",
         )
     except Exception as e:
         logger.exception("groq classify failed")

@@ -1,14 +1,89 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import {
-  alerts,
-  suggestedActions,
-  type Alert,
-  type Severity,
-  type SuggestedAction,
-} from "../data/mock";
-import { ActionIcon } from "./icons";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { type Alert, type Severity } from "../data/mock";
+import type { LiveAlertFrame } from "../hooks/useLiveLogs";
+
+const SEVERITY_ORDER: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+const VALID_SEVERITIES = new Set<Severity>(["critical", "high", "medium", "low"]);
+
+const MAX_ALERTS = 200;
+
+/** security.alerts frames arrive pre-classified — scripts/replay_alerts.py
+ * stamps severity/confidence/event_type using the same rules as
+ * backend/alerts.py (single source of truth, no logic duplicated here). */
+function alertFromFrame(id: string, event: Record<string, unknown>): Alert {
+  const severity =
+    typeof event.severity === "string" && VALID_SEVERITIES.has(event.severity as Severity)
+      ? (event.severity as Severity)
+      : "low";
+  return {
+    id,
+    severity,
+    username: typeof event.user === "string" ? event.user : "unknown",
+    eventType: typeof event.event_type === "string" ? event.event_type : "Security event",
+    sourceIp: typeof event.source_ip === "string" ? event.source_ip : "",
+    country: typeof event.source_country === "string" ? event.source_country : "",
+    timestamp:
+      typeof event["@timestamp"] === "string" ? (event["@timestamp"] as string) : "",
+    confidence: typeof event.confidence === "number" ? event.confidence : 50,
+  };
+}
+
+function sortAlerts(list: Alert[]): Alert[] {
+  return [...list].sort((a, b) => {
+    const bySeverity = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+    if (bySeverity !== 0) return bySeverity;
+    return b.timestamp.localeCompare(a.timestamp);
+  });
+}
+
+/** Same-origin in Docker (nginx :80); override with NEXT_PUBLIC_API_URL for local dev. */
+function apiUrl(path: string): string {
+  const base = process.env.NEXT_PUBLIC_API_URL ?? "";
+  return `${base}${path}`;
+}
+
+export function useAlerts(liveFrames: LiveAlertFrame[]): {
+  alerts: Alert[];
+  loading: boolean;
+} {
+  const [seeded, setSeeded] = useState<Alert[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl("/api/alerts?limit=50"), { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then((data: { alerts: Alert[] }) => {
+        if (!cancelled) setSeeded(data.alerts);
+      })
+      .catch(() => {
+        if (!cancelled) setSeeded([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const merged = useMemo(() => {
+    const live = liveFrames.map((f) => alertFromFrame(f.id, f.event));
+    const seenIds = new Set(live.map((a) => a.id));
+    const rest = seeded.filter((a) => !seenIds.has(a.id));
+    return sortAlerts([...live, ...rest]).slice(0, MAX_ALERTS);
+  }, [seeded, liveFrames]);
+
+  return { alerts: merged, loading };
+}
 
 const SEVERITY_STYLES: Record<
   Severity,
@@ -39,7 +114,13 @@ const SEVERITY_STYLES: Record<
   },
 };
 
-export function AlertsPanel() {
+export function AlertsPanel({
+  alerts,
+  loading,
+}: {
+  alerts: Alert[];
+  loading: boolean;
+}) {
   const [query, setQuery] = useState("");
 
   const filtered = useMemo(() => {
@@ -49,7 +130,7 @@ export function AlertsPanel() {
       [a.username, a.eventType, a.sourceIp, a.country]
         .some((field) => field.toLowerCase().includes(q)),
     );
-  }, [query]);
+  }, [query, alerts]);
 
   return (
     <section className="flex h-full min-h-0 flex-1 min-w-0 flex-col bg-[var(--color-panel)]">
@@ -61,9 +142,11 @@ export function AlertsPanel() {
           </h2>
         </div>
         <span className="mono text-[11px] text-[var(--color-text-secondary)]">
-          {query
-            ? `${filtered.length} of ${alerts.length} match`
-            : "Last 5 minutes · auto-refresh"}
+          {loading
+            ? "Loading…"
+            : query
+              ? `${filtered.length} of ${alerts.length} match`
+              : `${alerts.length} alerts`}
         </span>
       </header>
 
@@ -74,8 +157,16 @@ export function AlertsPanel() {
       <div className="scrollbox flex-1 space-y-3 overflow-y-auto px-8 pb-8">
         {filtered.length === 0 ? (
           <p className="px-2 py-6 text-center text-[12px] text-[var(--color-text-secondary)]">
-            No alerts match{" "}
-            <span className="mono text-white">&ldquo;{query}&rdquo;</span>
+            {loading ? (
+              "Loading alerts…"
+            ) : query ? (
+              <>
+                No alerts match{" "}
+                <span className="mono text-white">&ldquo;{query}&rdquo;</span>
+              </>
+            ) : (
+              "No alerts yet."
+            )}
           </p>
         ) : (
           filtered.map((a) => <AlertCard key={a.id} alert={a} />)
@@ -167,7 +258,6 @@ function ClearIcon() {
 function AlertCard({ alert }: { alert: Alert }) {
   const [open, setOpen] = useState(false);
   const styles = SEVERITY_STYLES[alert.severity];
-  const suggestion = suggestedActions.find((s) => s.alertId === alert.id);
   return (
     <article
       className={`group rounded-md border border-[rgba(137,207,240,0.1)] border-l-4 ${styles.border} bg-[rgba(255,255,255,0.01)] transition-colors hover:border-[var(--color-accent-edge)] hover:bg-[var(--color-panel-hover)]`}
@@ -202,38 +292,7 @@ function AlertCard({ alert }: { alert: Alert }) {
           <Detail label="Timestamp" value={alert.timestamp} mono />
         </div>
       )}
-
-      {suggestion && <InlineSuggestion suggestion={suggestion} />}
     </article>
-  );
-}
-
-function InlineSuggestion({ suggestion }: { suggestion: SuggestedAction }) {
-  return (
-    <div className="flex items-start gap-3 border-t border-[rgba(137,207,240,0.1)] bg-[rgba(137,207,240,0.04)] px-5 py-3">
-      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--color-accent-edge)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
-        <ActionIcon name={suggestion.icon} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="mono shrink-0 rounded-sm border border-[var(--color-accent-edge)] px-1.5 py-px text-[9px] font-semibold tracking-[0.14em] text-[var(--color-accent)]">
-            SUGGESTED
-          </span>
-          <p className="truncate text-[13px] font-medium text-white">
-            {suggestion.title}
-          </p>
-        </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
-          {suggestion.description}
-        </p>
-      </div>
-      <button
-        type="button"
-        className="shrink-0 self-center rounded-md border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-black transition-opacity hover:opacity-90"
-      >
-        Approve
-      </button>
-    </div>
   );
 }
 

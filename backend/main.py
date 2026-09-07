@@ -14,7 +14,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from websockets.asyncio.client import connect as ws_connect
 from elasticsearch import AsyncElasticsearch
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 # Load .env from repo root regardless of where uvicorn is launched.
@@ -38,6 +38,7 @@ from agent import (  # noqa: E402
 )
 from soar import ensure_index as ensure_soar_index, execute_action  # noqa: E402
 from auth import Unauthenticated, verify_session  # noqa: E402
+from alerts import fetch_alerts  # noqa: E402
 from kafka_client import (  # noqa: E402
     TOPIC_VOICE_SESSIONS,
     publish,
@@ -145,8 +146,13 @@ def _session_update() -> dict:
             "audio": {
                 "input": {
                     "format": {"type": "audio/pcm", "rate": 24000},
-                    # Analyst speech → text for LangGraph routing.
-                    "transcription": {"model": OPENAI_TRANSCRIPTION_MODEL},
+                    # Analyst speech → text for LangGraph routing. Pin
+                    # language so noise/silence doesn't get auto-detected as
+                    # another language and hallucinated into a transcript.
+                    "transcription": {
+                        "model": OPENAI_TRANSCRIPTION_MODEL,
+                        "language": "en",
+                    },
                     "turn_detection": {
                         "type": "server_vad",
                         "threshold": 0.7,
@@ -172,6 +178,19 @@ def health() -> dict[str, str]:
 @app.get("/")
 def root() -> dict[str, str]:
     return {"message": "Socrates API"}
+
+
+@app.get("/api/alerts")
+async def api_alerts(request: Request, limit: int = 20, offset: int = 0) -> dict:
+    try:
+        await verify_session(request.headers.get("cookie"))
+    except Unauthenticated:
+        raise HTTPException(status_code=401, detail="unauthenticated")
+
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    alerts, total = await fetch_alerts(limit, offset)
+    return {"alerts": alerts, "total": total}
 
 
 @app.websocket("/ws/logs")
